@@ -22,7 +22,6 @@ const crearSolicitud = (overrides: Partial<Solicitud> = {}): Solicitud => ({
   descripcion: "Reparar tubería",
   presupuesto: 150000,
   ubicacion: "Bogotá",
-  fotos: [],
   estado: "disputa",
   correcciones: [],
   correccionesCount: 1,
@@ -69,24 +68,19 @@ describe("solicitudesStore", () => {
   });
 
   describe("subirEvidenciaDisputa", () => {
-    it("hace PATCH a /solicitudes/:id/evidencia-disputa con las fotos y refresca la solicitud en el store", async () => {
+    it("hace PATCH a /solicitudes/:id/evidencia-disputa sin body (las fotos ya se subieron por separado vía /files) y refresca la solicitud en el store", async () => {
       useSolicitudesStore.setState({
         solicitudes: [crearSolicitud(), crearSolicitud({ id: "sol-2" })],
       });
-      const actualizada = crearSolicitud({
-        evidenciaDisputa: [
-          { url: "data:foto1", autorUsername: "cliente1", createdAt: "2026-09-10T12:00:00.000Z" },
-        ],
-      });
+      const actualizada = crearSolicitud({ estado: "disputa" });
       mockedApiFetch.mockResolvedValueOnce(actualizada);
 
-      await useSolicitudesStore.getState().subirEvidenciaDisputa("sol-1", ["data:foto1"]);
+      await useSolicitudesStore.getState().subirEvidenciaDisputa("sol-1");
 
       expect(mockedApiFetch).toHaveBeenCalledWith(
         "/solicitudes/sol-1/evidencia-disputa",
         {
           method: "PATCH",
-          body: { fotos: ["data:foto1"] },
           token: "fake-token",
         }
       );
@@ -94,18 +88,19 @@ describe("solicitudesStore", () => {
       const { solicitudes } = useSolicitudesStore.getState();
       expect(solicitudes.find((s) => s.id === "sol-1")).toEqual(actualizada);
       // No debe tocar otras solicitudes del store.
-      expect(solicitudes.find((s) => s.id === "sol-2")?.evidenciaDisputa).toBeUndefined();
+      expect(solicitudes.find((s) => s.id === "sol-2")?.estado).toBe("disputa");
     });
 
     it("propaga el error si el PATCH falla, sin modificar el store", async () => {
-      useSolicitudesStore.setState({ solicitudes: [crearSolicitud()] });
+      const original = crearSolicitud();
+      useSolicitudesStore.setState({ solicitudes: [original] });
       mockedApiFetch.mockRejectedValueOnce(new Error("forbidden"));
 
       await expect(
-        useSolicitudesStore.getState().subirEvidenciaDisputa("sol-1", ["data:foto1"])
+        useSolicitudesStore.getState().subirEvidenciaDisputa("sol-1")
       ).rejects.toThrow("forbidden");
 
-      expect(useSolicitudesStore.getState().solicitudes[0].evidenciaDisputa).toBeUndefined();
+      expect(useSolicitudesStore.getState().solicitudes[0]).toEqual(original);
     });
   });
 
@@ -199,6 +194,25 @@ describe("solicitudesStore", () => {
       expect(body.get("objectId")).toBe("sol-1");
       expect(body.get("object")).toBe("solicitud");
       expect(body.getAll("files")).toHaveLength(1);
+    });
+  });
+
+  describe("fetchArchivosPorObjeto", () => {
+    it("hace GET a /files con el object y objectId dados (genérico para correccion/evidencia-*/solicitud)", async () => {
+      const archivos = [
+        { id: "f1", name: "a.jpg", path: "/uploads/a.jpg", object: "evidencia-antes", objectId: "sol-1" },
+      ];
+      mockedApiFetch.mockResolvedValueOnce(archivos);
+
+      const resultado = await useSolicitudesStore
+        .getState()
+        .fetchArchivosPorObjeto("sol-1", "evidencia-antes");
+
+      expect(resultado).toEqual(archivos);
+      expect(mockedApiFetch).toHaveBeenCalledWith(
+        "/files?object=evidencia-antes&objectId=sol-1",
+        { token: "fake-token" }
+      );
     });
   });
 });

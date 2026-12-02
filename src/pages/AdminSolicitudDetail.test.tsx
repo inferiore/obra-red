@@ -31,7 +31,6 @@ const solicitudEnDisputa: Solicitud = {
   descripcion: "Reparar tubería con fuga",
   presupuesto: 200000,
   ubicacion: "Bogotá",
-  fotos: [],
   estado: "disputa",
   trabajadorAsignado: "trabajador1",
   correcciones: [],

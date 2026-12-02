@@ -42,7 +42,6 @@ const solicitud: Solicitud = {
   descripcion: "Reparar tubería con fuga",
   presupuesto: 200000,
   ubicacion: "Bogotá",
-  fotos: [],
   estado: "ejecucion",
   trabajadorAsignado: "trabajador1",
   correcciones: [],

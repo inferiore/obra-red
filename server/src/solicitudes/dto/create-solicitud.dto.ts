@@ -1,11 +1,4 @@
-import {
-  IsArray,
-  IsIn,
-  IsInt,
-  IsOptional,
-  IsString,
-  Min,
-} from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, Min } from 'class-validator';
 import type { SolicitudEstado, TipoTrabajo } from '../solicitud.entity';
 
 const TIPOS: TipoTrabajo[] = [
@@ -34,10 +27,6 @@ export class CreateSolicitudDto {
 
   @IsString()
   ubicacion: string;
-
-  @IsOptional()
-  @IsArray()
-  fotos?: string[];
 
   @IsOptional()
   @IsIn(['borrador', 'publicado'])

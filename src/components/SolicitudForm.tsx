@@ -94,24 +94,10 @@ export const SolicitudForm = ({ onClose, solicitud }: Props) => {
           descripcion: descripcion.trim(),
           presupuesto: presupuestoNum,
           ubicacion: ubicacion.trim(),
-          fotos: [],
           estado,
         });
         if (solicitudResponse && fotos.length > 0) {
-          const fotosUrls = await adjuntar(
-            solicitudResponse.id,
-            "solicitud",
-            fotos,
-          );
-          await actualizar({
-            id: solicitudResponse.id,
-            tipo: tipo as TipoTrabajo,
-            descripcion: descripcion.trim(),
-            presupuesto: presupuestoNum,
-            ubicacion: ubicacion.trim(),
-            fotos: fotosUrls,
-            estado,
-          });
+          await adjuntar(solicitudResponse.id, "solicitud", fotos);
         }
       } else {
         await actualizar({
@@ -120,7 +106,6 @@ export const SolicitudForm = ({ onClose, solicitud }: Props) => {
           descripcion: descripcion.trim(),
           presupuesto: presupuestoNum,
           ubicacion: ubicacion.trim(),
-          fotos: [],
           estado: estado,
         });
       }

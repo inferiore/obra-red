@@ -67,10 +67,6 @@ export interface Solicitud {
   descripcion: string;
   presupuesto: number;
   ubicacion: string;
-  // No siempre vienen: el listado (GET /solicitudes) las excluye del `select`
-  // por su peso en base64 (ver SolicitudesService.findAll) — solo vienen al
-  // crear la solicitud o al pedir su detalle puntual (GET /solicitudes/:id).
-  fotos?: string[]; // data URLs
   estado: SolicitudEstado;
   trabajadorAsignado?: string;
   // Solo viene seteado cuando el admin resolvió una disputa con un reparto de
@@ -80,16 +76,13 @@ export interface Solicitud {
   // Sí vienen en el listado (GET /solicitudes) — el backend las embebe
   // batcheadas para evitar que el frontend tenga que pedirlas una por una.
   ofertas?: Oferta[];
-  // No vienen en el listado (GET /solicitudes) por su peso — solo al pedir
-  // el detalle de una solicitud puntual (GET /solicitudes/:id).
-  evidenciaAntes?: string[];
-  evidenciaDurante?: string[];
-  evidenciaDespues?: string[];
   evidenciaNota?: string;
-  // Evidencia subida por cualquiera de las dos partes mientras la solicitud
-  // está en disputa. A diferencia de las otras fases, cada elemento lleva
-  // atribución (quién la subió y cuándo) porque ambas partes pueden subir.
-  evidenciaDisputa?: { url: string; autorUsername: string; createdAt: string }[];
+  // Fotos adjuntas al crear la solicitud y evidencia por etapa
+  // (antes/durante/después) o de disputa ya NO vienen embebidas en la
+  // solicitud — se consultan on-demand vía GET /files?object=&objectId= (ver
+  // useSolicitudesStore.fetchArchivosPorObjeto). El backend ya no tiene
+  // columnas `fotos`/`evidenciaAntes`/`evidenciaDurante`/`evidenciaDespues`/
+  // `evidenciaDisputa` en la entidad Solicitud.
   correcciones: string[];
   correccionesCount: number;
   createdAt: string;

@@ -49,32 +49,17 @@ export class Solicitud {
   @Column()
   ubicacion: string;
 
-  @Column({ type: 'simple-json', default: '[]' })
-  fotos: string[];
-
   @Column({ type: 'varchar', default: 'borrador' })
   estado: SolicitudEstado;
 
   @Column({ nullable: true })
   trabajadorAsignado?: string;
 
-  @Column({ type: 'simple-json', default: '[]' })
-  evidenciaAntes: string[];
-
-  @Column({ type: 'simple-json', default: '[]' })
-  evidenciaDurante: string[];
-
-  @Column({ type: 'simple-json', default: '[]' })
-  evidenciaDespues: string[];
-
   @Column({ type: 'text', nullable: true })
   evidenciaNota?: string;
 
   @Column({ type: 'simple-json', default: '[]' })
   correcciones: string[];
-
-  @Column({ type: 'simple-json', default: '[]' })
-  evidenciaDisputa: { url: string; autorUsername: string; createdAt: string }[];
 
   @Column({ type: 'int', default: 0 })
   correccionesCount: number;

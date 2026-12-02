@@ -12,7 +12,6 @@ import { CreateSolicitudDto } from './dto/create-solicitud.dto';
 import { UpdateEstadoDto } from './dto/update-estado.dto';
 import { UpdateSolicitudDto } from './dto/update-solicitud.dto';
 import { SubirEvidenciasDto } from './dto/subir-evidencias.dto';
-import { SubirEvidenciaDisputaDto } from './dto/subir-evidencia-disputa.dto';
 import { SolicitarCorreccionDto } from './dto/solicitar-correccion.dto';
 import { AbrirDisputaDto } from './dto/abrir-disputa.dto';
 import { OfertaEnriquecida, OfertasService } from '../ofertas/ofertas.service';
@@ -157,7 +156,6 @@ export class SolicitudesService {
   ): Promise<Solicitud> {
     const solicitud = this.repo.create({
       ...dto,
-      fotos: dto.fotos ?? [],
       estado: dto.estado ?? 'borrador',
       clienteUsername: cliente.username,
       clienteNombre: cliente.name,
@@ -233,19 +231,12 @@ export class SolicitudesService {
     if (solicitud.estado !== 'ejecucion' && solicitud.estado !== 'corrigiendo') {
       throw new ConflictException('Este trabajo no está en ejecución');
     }
-    solicitud.evidenciaAntes = dto.antes ?? [];
-    solicitud.evidenciaDurante = dto.durante ?? [];
-    solicitud.evidenciaDespues = dto.despues;
     solicitud.evidenciaNota = dto.nota;
     solicitud.estado = 'revision';
     return this.repo.save(solicitud);
   }
 
-  async subirEvidenciaDisputa(
-    id: string,
-    fotos: string[],
-    username: string,
-  ): Promise<Solicitud> {
+  async subirEvidenciaDisputa(id: string, username: string): Promise<Solicitud> {
     const solicitud = await this.findOne(id);
     if (
       username !== solicitud.clienteUsername &&
@@ -256,15 +247,10 @@ export class SolicitudesService {
     if (solicitud.estado !== 'disputa') {
       throw new ConflictException('Esta solicitud no está en disputa');
     }
-    solicitud.evidenciaDisputa = [
-      ...(solicitud.evidenciaDisputa ?? []),
-      ...fotos.map((url) => ({
-        url,
-        autorUsername: username,
-        createdAt: new Date().toISOString(),
-      })),
-    ];
-    return this.repo.save(solicitud);
+    // Las fotos en sí se suben por separado vía POST /files (object:
+    // "evidencia-disputa"); este método solo confirma que el usuario puede
+    // hacerlo.
+    return solicitud;
   }
 
   async solicitarCorreccion(

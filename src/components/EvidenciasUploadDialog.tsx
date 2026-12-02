@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Camera,
   Upload,
@@ -76,23 +76,18 @@ const TIPOS_ALTO_RIESGO: TipoTrabajo[] = ["albanileria", "demolicion", "techado"
 
 const eppSessionKey = (solicitudId: string) => `epp-confirmado-${solicitudId}`;
 
-// Mapea cada etapa a su campo correspondiente en Solicitud, para leer la
-// evidencia ya guardada cuando quien mira el diálogo no puede subir (cliente).
-const EVIDENCIA_FIELD: Record<
-  Etapa,
-  "evidenciaAntes" | "evidenciaDurante" | "evidenciaDespues"
-> = {
-  antes: "evidenciaAntes",
-  durante: "evidenciaDurante",
-  despues: "evidenciaDespues",
-};
-
 interface Props {
   solicitud: Solicitud | null;
   open: boolean;
   onOpenChange: (v: boolean) => void;
   onEnviado?: (id: string) => void;
 }
+
+const EVIDENCIA_OBJECT: Record<Etapa, string> = {
+  antes: "evidencia-antes",
+  durante: "evidencia-durante",
+  despues: "evidencia-despues",
+};
 
 export const EvidenciasUploadDialog = ({
   solicitud,
@@ -106,9 +101,23 @@ export const EvidenciasUploadDialog = ({
   const subirEvidenciaDisputa = useSolicitudesStore((s) => s.subirEvidenciaDisputa);
   const abrirDisputa = useSolicitudesStore((s) => s.abrirDisputa);
   const fetchOne = useSolicitudesStore((s) => s.fetchOne);
-  const fetchArchivosCorreccion = useSolicitudesStore((s) => s.fetchArchivosCorreccion);
+  const adjuntarFotos = useSolicitudesStore((s) => s.adjuntarFotos);
+  const fetchArchivosPorObjeto = useSolicitudesStore((s) => s.fetchArchivosPorObjeto);
   const [archivosCorreccion, setArchivosCorreccion] = useState<ArchivoAdjunto[]>([]);
-  const [evidencias, setEvidencias] = useState<Record<Etapa, string[]>>({
+  // Fotos/video YA subidos por el trabajador en una sesión anterior (o por
+  // cualquiera de las dos partes en disputa) — ya no vienen embebidos en la
+  // solicitud (ver spec migrar-evidencias-a-files), se consultan on-demand.
+  const [archivosExistentes, setArchivosExistentes] = useState<Record<Etapa, ArchivoAdjunto[]>>({
+    antes: [],
+    durante: [],
+    despues: [],
+  });
+  const [archivosDisputaExistentes, setArchivosDisputaExistentes] = useState<ArchivoAdjunto[]>([]);
+  const [cargandoEvidenciaExistente, setCargandoEvidenciaExistente] = useState(false);
+  // Fotos recién seleccionadas por el trabajador, pendientes de subir — ya no
+  // se convierten a base64 (FileReader), se mandan como File[] directo a
+  // /files (adjuntarFotos) recién al confirmar el envío.
+  const [evidencias, setEvidencias] = useState<Record<Etapa, File[]>>({
     antes: [],
     durante: [],
     despues: [],
@@ -119,11 +128,30 @@ export const EvidenciasUploadDialog = ({
   const [comentarioDisputa, setComentarioDisputa] = useState("");
   const [enviandoDisputa, setEnviandoDisputa] = useState(false);
   const [tab, setTab] = useState<string>("antes");
-  const [disputaFotos, setDisputaFotos] = useState<string[]>([]);
+  const [disputaFotos, setDisputaFotos] = useState<File[]>([]);
   const [subiendoDisputaFotos, setSubiendoDisputaFotos] = useState(false);
   const [cargandoDetalle, setCargandoDetalle] = useState(false);
   const [eppConfirmado, setEppConfirmado] = useState(false);
   const [eppChecks, setEppChecks] = useState<Record<EppItemKey, boolean>>(EPP_CHECKS_INICIAL);
+
+  // URLs de previsualización para fotos seleccionadas pero aún no subidas
+  // (antes/durante/después y disputa) — se cachean por referencia de File
+  // para no regenerar una URL nueva en cada render, y se revocan todas al
+  // cerrar el diálogo o desmontar, para no filtrar memoria.
+  const previewUrlsRef = useRef<Map<File, string>>(new Map());
+  const getPreviewUrl = (file: File) => {
+    let url = previewUrlsRef.current.get(file);
+    if (!url) {
+      url = URL.createObjectURL(file);
+      previewUrlsRef.current.set(file, url);
+    }
+    return url;
+  };
+  const revokePreviewUrls = () => {
+    previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    previewUrlsRef.current.clear();
+  };
+  useEffect(() => () => revokePreviewUrls(), []);
 
   const solicitudId = solicitud?.id;
 
@@ -137,21 +165,54 @@ export const EvidenciasUploadDialog = ({
       setTab(solicitud?.estado === "disputa" ? "disputa" : "antes");
       setEppChecks(EPP_CHECKS_INICIAL);
       setEppConfirmado(false);
+    } else {
+      revokePreviewUrls();
     }
     // Solo reiniciar al abrir el diálogo, no en cada cambio de `solicitud`
     // (que se actualiza al refetch tras cada subida).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Las evidencias antes/durante/después/disputa no vienen en el listado
-  // (GET /solicitudes) por peso; se piden al abrir, igual que en
-  // RevisionTrabajoDialog.
+  // El resto de los datos de la solicitud (correcciones, evidenciaNota,
+  // trabajadorAsignado, etc.) no vienen en el listado (GET /solicitudes) por
+  // peso; se piden al abrir, igual que en RevisionTrabajoDialog.
   useEffect(() => {
     if (open && solicitudId) {
       setCargandoDetalle(true);
       fetchOne(solicitudId).finally(() => setCargandoDetalle(false));
     }
   }, [open, solicitudId, fetchOne]);
+
+  // Evidencia de antes/durante/después y de disputa ya no vienen embebidas en
+  // la solicitud — se consultan on-demand vía GET /files (ver spec
+  // migrar-evidencias-a-files), igual que ya hace RevisionTrabajoDialog.
+  useEffect(() => {
+    if (!open || !solicitudId) {
+      setArchivosExistentes({ antes: [], durante: [], despues: [] });
+      setArchivosDisputaExistentes([]);
+      return;
+    }
+    setCargandoEvidenciaExistente(true);
+    Promise.all([
+      fetchArchivosPorObjeto(solicitudId, "evidencia-antes"),
+      fetchArchivosPorObjeto(solicitudId, "evidencia-durante"),
+      fetchArchivosPorObjeto(solicitudId, "evidencia-despues"),
+      fetchArchivosPorObjeto(solicitudId, "evidencia-disputa"),
+    ])
+      .then(([antes, durante, despues, disputa]) => {
+        setArchivosExistentes({
+          antes: Array.isArray(antes) ? antes : [],
+          durante: Array.isArray(durante) ? durante : [],
+          despues: Array.isArray(despues) ? despues : [],
+        });
+        setArchivosDisputaExistentes(Array.isArray(disputa) ? disputa : []);
+      })
+      .catch(() => {
+        setArchivosExistentes({ antes: [], durante: [], despues: [] });
+        setArchivosDisputaExistentes([]);
+      })
+      .finally(() => setCargandoEvidenciaExistente(false));
+  }, [open, solicitudId, fetchArchivosPorObjeto]);
 
   // Fotos/video que el cliente adjuntó al pedir la corrección (vía /files,
   // object=correccion) — solo aplican mientras la solicitud está en
@@ -161,35 +222,32 @@ export const EvidenciasUploadDialog = ({
       setArchivosCorreccion([]);
       return;
     }
-    fetchArchivosCorreccion(solicitudId)
+    fetchArchivosPorObjeto(solicitudId, "correccion")
       .then((archivos) => setArchivosCorreccion(Array.isArray(archivos) ? archivos : []))
       .catch(() => setArchivosCorreccion([]));
-  }, [open, solicitudId, solicitud?.estado, fetchArchivosCorreccion]);
+  }, [open, solicitudId, solicitud?.estado, fetchArchivosPorObjeto]);
 
   // Deriva si el gate de EPP debe mostrarse: "primera vez" no se guarda en un
   // flag propio, se deriva de si ya existe evidencia real (ver spec). Ya
   // habiendo evidencia real, el checklist no vuelve a aparecer nunca para
   // esta solicitud; mientras no exista, se recuerda por sesión de navegador
   // para no re-preguntar al reabrir el diálogo (mismo patrón que authStore).
+  // Nota: esta derivación SÍ puede esperar a `cargandoEvidenciaExistente`
+  // (decide una sola vez, no condiciona el render del checklist en sí, que
+  // ya solo depende de `eppConfirmado` — ver mostrarChecklistEpp más abajo,
+  // para no reintroducir el parpadeo que se corrigió aparte).
   useEffect(() => {
-    if (!open || !solicitudId || cargandoDetalle) return;
+    if (!open || !solicitudId || cargandoEvidenciaExistente) return;
     const tieneEvidenciaPrevia =
-      (solicitud?.evidenciaAntes?.length ?? 0) > 0 ||
-      (solicitud?.evidenciaDurante?.length ?? 0) > 0 ||
-      (solicitud?.evidenciaDespues?.length ?? 0) > 0;
+      archivosExistentes.antes.length > 0 ||
+      archivosExistentes.durante.length > 0 ||
+      archivosExistentes.despues.length > 0;
     if (tieneEvidenciaPrevia) {
       setEppConfirmado(true);
       return;
     }
     setEppConfirmado(sessionStorage.getItem(eppSessionKey(solicitudId)) === "1");
-  }, [
-    open,
-    solicitudId,
-    cargandoDetalle,
-    solicitud?.evidenciaAntes,
-    solicitud?.evidenciaDurante,
-    solicitud?.evidenciaDespues,
-  ]);
+  }, [open, solicitudId, cargandoEvidenciaExistente, archivosExistentes]);
 
   if (!solicitud) return null;
 
@@ -209,13 +267,12 @@ export const EvidenciasUploadDialog = ({
     (esCliente || esTrabajador) && solicitud.estado === "disputa";
 
   const mostrarTabDisputa =
-    solicitud.estado === "disputa" ||
-    (solicitud.evidenciaDisputa?.length ?? 0) > 0;
+    solicitud.estado === "disputa" || archivosDisputaExistentes.length > 0;
 
   // El path que devuelve GET /files no trae el "/" inicial que sí incluye la
   // respuesta de POST /files (ver server/src/files/files.service.ts), así que
   // se normaliza antes de pasarlo a resolveFileUrl.
-  const resolverRutaArchivoCorreccion = (path: string) =>
+  const resolverRutaArchivo = (path: string) =>
     resolveFileUrl(path.startsWith("/") ? path : `/${path}`);
   const fotosCorreccion = archivosCorreccion.filter(
     (archivo) => !esArchivoDeVideo(archivo.path)
@@ -246,18 +303,7 @@ export const EvidenciasUploadDialog = ({
   const handleFile = (etapa: Etapa, files: FileList | null) => {
     if (!files) return;
     const arr = Array.from(files).slice(0, 5 - evidencias[etapa].length);
-    Promise.all(
-      arr.map(
-        (f) =>
-          new Promise<string>((resolve) => {
-            const r = new FileReader();
-            r.onload = () => resolve(r.result as string);
-            r.readAsDataURL(f);
-          }),
-      ),
-    ).then((urls) =>
-      setEvidencias((prev) => ({ ...prev, [etapa]: [...prev[etapa], ...urls] })),
-    );
+    setEvidencias((prev) => ({ ...prev, [etapa]: [...prev[etapa], ...arr] }));
   };
 
   const remove = (etapa: Etapa, i: number) => {
@@ -270,16 +316,7 @@ export const EvidenciasUploadDialog = ({
   const handleFileDisputa = (files: FileList | null) => {
     if (!files) return;
     const arr = Array.from(files).slice(0, 5 - disputaFotos.length);
-    Promise.all(
-      arr.map(
-        (f) =>
-          new Promise<string>((resolve) => {
-            const r = new FileReader();
-            r.onload = () => resolve(r.result as string);
-            r.readAsDataURL(f);
-          }),
-      ),
-    ).then((urls) => setDisputaFotos((prev) => [...prev, ...urls]));
+    setDisputaFotos((prev) => [...prev, ...arr]);
   };
 
   const removeDisputaFoto = (i: number) => {
@@ -287,7 +324,8 @@ export const EvidenciasUploadDialog = ({
   };
 
   const totalEv = evidencias.antes.length + evidencias.durante.length + evidencias.despues.length;
-  const completo = evidencias.despues.length > 0;
+  const completo =
+    evidencias.despues.length > 0 || archivosExistentes.despues.length > 0;
 
   const handleEnviar = async () => {
     if (!completo) {
@@ -300,12 +338,18 @@ export const EvidenciasUploadDialog = ({
     }
     setEnviando(true);
     try {
-      await subirEvidencias(solicitud.id, {
-        antes: evidencias.antes,
-        durante: evidencias.durante,
-        despues: evidencias.despues,
-        nota: nota.trim() || undefined,
-      });
+      // Las fotos se suben primero a /files (una llamada por etapa, solo las
+      // que tengan archivos seleccionados), y recién después se confirma el
+      // envío — mismo patrón de dos pasos ya usado para fotos/video de
+      // corrección en RevisionTrabajoDialog.
+      await Promise.all(
+        (Object.keys(evidencias) as Etapa[])
+          .filter((etapa) => evidencias[etapa].length > 0)
+          .map((etapa) =>
+            adjuntarFotos(solicitud.id, EVIDENCIA_OBJECT[etapa], evidencias[etapa]),
+          ),
+      );
+      await subirEvidencias(solicitud.id, { nota: nota.trim() || undefined });
       toast({
         title: "Evidencias enviadas",
         description: "El cliente revisará el trabajo y aprobará la liberación del pago.",
@@ -334,12 +378,19 @@ export const EvidenciasUploadDialog = ({
     }
     setSubiendoDisputaFotos(true);
     try {
-      await subirEvidenciaDisputa(solicitud.id, disputaFotos);
+      await adjuntarFotos(solicitud.id, "evidencia-disputa", disputaFotos);
+      await subirEvidenciaDisputa(solicitud.id);
       toast({
         title: "Evidencia de disputa subida",
-        description: "Quedó registrada con tu usuario y la fecha de hoy.",
+        description: "Quedó registrada para que nuestro equipo la revise.",
       });
       setDisputaFotos([]);
+      // Refresca lo ya subido para que la nueva evidencia aparezca de una vez.
+      if (solicitudId) {
+        fetchArchivosPorObjeto(solicitudId, "evidencia-disputa")
+          .then((archivos) => setArchivosDisputaExistentes(Array.isArray(archivos) ? archivos : []))
+          .catch(() => undefined);
+      }
     } catch (e) {
       toast({
         title: "No se pudo subir la evidencia",
@@ -438,7 +489,7 @@ export const EvidenciasUploadDialog = ({
                         {fotosCorreccion.map((foto) => (
                           <img
                             key={foto.id}
-                            src={resolverRutaArchivoCorreccion(foto.path)}
+                            src={resolverRutaArchivo(foto.path)}
                             alt={foto.name}
                             className="aspect-square rounded-lg border bg-muted object-cover w-full h-full"
                           />
@@ -448,7 +499,7 @@ export const EvidenciasUploadDialog = ({
                     {videoCorreccion && (
                       <video
                         controls
-                        src={resolverRutaArchivoCorreccion(videoCorreccion.path)}
+                        src={resolverRutaArchivo(videoCorreccion.path)}
                         className="w-full max-h-64 rounded-lg border bg-muted"
                       />
                     )}
@@ -515,9 +566,9 @@ export const EvidenciasUploadDialog = ({
                 </TabsList>
 
                 {ETAPAS.map((etapa) => {
-                  const fotos = puedeSubirNormal
-                    ? evidencias[etapa.key]
-                    : solicitud[EVIDENCIA_FIELD[etapa.key]] ?? [];
+                  const pendientes = evidencias[etapa.key];
+                  const existentes = archivosExistentes[etapa.key];
+                  const fotosCount = puedeSubirNormal ? pendientes.length : existentes.length;
                   return (
                     <TabsContent key={etapa.key} value={etapa.key}>
                       <div className="rounded-xl border bg-card p-4 shadow-soft">
@@ -527,44 +578,61 @@ export const EvidenciasUploadDialog = ({
                             <p className="text-xs text-muted-foreground">{etapa.desc}</p>
                           </div>
                           {puedeSubirNormal && (
-                            <Badge variant={fotos.length > 0 ? "default" : "outline"}>
-                              {fotos.length}/5
+                            <Badge variant={fotosCount > 0 ? "default" : "outline"}>
+                              {fotosCount}/5
                             </Badge>
                           )}
                         </div>
 
-                        {!puedeSubirNormal && cargandoDetalle ? (
+                        {!puedeSubirNormal && cargandoEvidenciaExistente ? (
                           <div className="rounded-md bg-muted/40 py-6 flex flex-col items-center justify-center text-muted-foreground">
                             <ImageIcon size={20} className="mb-1 opacity-60 animate-pulse" />
                             <span className="text-xs">Cargando evidencia...</span>
                           </div>
-                        ) : !puedeSubirNormal && fotos.length === 0 ? (
+                        ) : !puedeSubirNormal && existentes.length === 0 ? (
                           <div className="rounded-md bg-muted/40 py-6 flex flex-col items-center justify-center text-muted-foreground">
                             <ImageIcon size={20} className="mb-1 opacity-60" />
                             <span className="text-xs">Sin fotos en esta etapa</span>
                           </div>
+                        ) : !puedeSubirNormal ? (
+                          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 mt-3">
+                            {existentes.map((archivo) => (
+                              <div
+                                key={archivo.id}
+                                className="relative aspect-square rounded-lg overflow-hidden border bg-muted"
+                              >
+                                <img
+                                  src={resolverRutaArchivo(archivo.path)}
+                                  alt={archivo.name}
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                            ))}
+                          </div>
                         ) : (
                           <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 mt-3">
-                            {fotos.map((src, i) => (
+                            {pendientes.map((file, i) => (
                               <div
-                                key={i}
+                                key={`${file.name}-${file.lastModified}-${i}`}
                                 className="relative aspect-square rounded-lg overflow-hidden border bg-muted group"
                               >
-                                <img src={src} alt={`${etapa.label} ${i + 1}`} className="w-full h-full object-cover" />
-                                {puedeSubirNormal && (
-                                  <button
-                                    type="button"
-                                    onClick={() => remove(etapa.key, i)}
-                                    className="absolute top-1 right-1 h-6 w-6 rounded-full bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                                    aria-label="Eliminar"
-                                  >
-                                    <X size={12} />
-                                  </button>
-                                )}
+                                <img
+                                  src={getPreviewUrl(file)}
+                                  alt={`${etapa.label} ${i + 1}`}
+                                  className="w-full h-full object-cover"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => remove(etapa.key, i)}
+                                  className="absolute top-1 right-1 h-6 w-6 rounded-full bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                                  aria-label="Eliminar"
+                                >
+                                  <X size={12} />
+                                </button>
                               </div>
                             ))}
 
-                            {puedeSubirNormal && fotos.length < 5 && (
+                            {pendientes.length < 5 && (
                               <label
                                 className={cn(
                                   "aspect-square rounded-lg border-2 border-dashed flex flex-col items-center justify-center gap-1 cursor-pointer hover:bg-muted/40 transition-colors",
@@ -599,34 +667,28 @@ export const EvidenciasUploadDialog = ({
                         </p>
                       </div>
 
-                      {cargandoDetalle ? (
+                      {cargandoEvidenciaExistente ? (
                         <div className="rounded-md bg-muted/40 py-6 flex flex-col items-center justify-center text-muted-foreground">
                           <ImageIcon size={20} className="mb-1 opacity-60 animate-pulse" />
                           <span className="text-xs">Cargando evidencia de disputa...</span>
                         </div>
-                      ) : (solicitud.evidenciaDisputa?.length ?? 0) === 0 ? (
+                      ) : archivosDisputaExistentes.length === 0 ? (
                         <div className="rounded-md bg-muted/40 py-6 flex flex-col items-center justify-center text-muted-foreground">
                           <ImageIcon size={20} className="mb-1 opacity-60" />
                           <span className="text-xs">Aún no hay evidencia de disputa</span>
                         </div>
                       ) : (
                         <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                          {solicitud.evidenciaDisputa.map((item, i) => (
+                          {archivosDisputaExistentes.map((archivo) => (
                             <div
-                              key={i}
+                              key={archivo.id}
                               className="relative aspect-square rounded-lg overflow-hidden border bg-muted"
                             >
                               <img
-                                src={item.url}
-                                alt={`Disputa ${i + 1}`}
+                                src={resolverRutaArchivo(archivo.path)}
+                                alt={archivo.name}
                                 className="w-full h-full object-cover"
                               />
-                              <div className="absolute bottom-0 inset-x-0 bg-black/70 text-white px-1 py-0.5">
-                                <p className="text-[9px] font-medium truncate">{item.autorUsername}</p>
-                                <p className="text-[9px] opacity-80 truncate">
-                                  {new Date(item.createdAt).toLocaleString("es-CO")}
-                                </p>
-                              </div>
                             </div>
                           ))}
                         </div>
@@ -635,12 +697,12 @@ export const EvidenciasUploadDialog = ({
                       {puedeSubirDisputa && (
                         <div className="space-y-2 pt-2 border-t">
                           <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                            {disputaFotos.map((src, i) => (
+                            {disputaFotos.map((file, i) => (
                               <div
-                                key={i}
+                                key={`${file.name}-${file.lastModified}-${i}`}
                                 className="relative aspect-square rounded-lg overflow-hidden border bg-muted group"
                               >
-                                <img src={src} alt={`Nueva evidencia ${i + 1}`} className="w-full h-full object-cover" />
+                                <img src={getPreviewUrl(file)} alt={`Nueva evidencia ${i + 1}`} className="w-full h-full object-cover" />
                                 <button
                                   type="button"
                                   onClick={() => removeDisputaFoto(i)}

@@ -18,7 +18,6 @@ import { CreateSolicitudDto } from './dto/create-solicitud.dto';
 import { UpdateEstadoDto } from './dto/update-estado.dto';
 import { UpdateSolicitudDto } from './dto/update-solicitud.dto';
 import { SubirEvidenciasDto } from './dto/subir-evidencias.dto';
-import { SubirEvidenciaDisputaDto } from './dto/subir-evidencia-disputa.dto';
 import { SolicitarCorreccionDto } from './dto/solicitar-correccion.dto';
 import { AbrirDisputaDto } from './dto/abrir-disputa.dto';
 import { ResolverDisputaDto } from './dto/resolver-disputa.dto';
@@ -76,14 +75,9 @@ export class SolicitudesController {
   @Patch(':id/evidencia-disputa')
   subirEvidenciaDisputa(
     @Param('id') id: string,
-    @Body() dto: SubirEvidenciaDisputaDto,
     @Req() req: { user: JwtPayload },
   ) {
-    return this.solicitudesService.subirEvidenciaDisputa(
-      id,
-      dto.fotos,
-      req.user.username,
-    );
+    return this.solicitudesService.subirEvidenciaDisputa(id, req.user.username);
   }
 
   @Patch(':id/solicitar-correccion')

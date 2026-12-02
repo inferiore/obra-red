@@ -47,12 +47,31 @@ const baseSolicitud: Solicitud = {
   descripcion: "Reparar tubería con fuga",
   presupuesto: 200000,
   ubicacion: "Bogotá",
-  fotos: [],
   estado: "ejecucion",
   trabajadorAsignado: "trabajador1",
   correcciones: [],
   correccionesCount: 0,
   createdAt: "2026-09-01T00:00:00.000Z",
+};
+
+// Mock por defecto de apiFetch: resuelve GET /solicitudes/:id con la
+// solicitud dada, y cualquier GET /files?object=...&objectId=... con `[]`
+// (ningún archivo existente) salvo que se pida explícitamente lo contrario
+// con `archivosPorObjeto`. Evita que cada test tenga que mockear a mano los
+// ~4 fetches de evidencia (antes/durante/después/disputa) que el diálogo
+// hace siempre al abrir (ver spec migrar-evidencias-a-files).
+const mockApiFetchDefault = (
+  solicitud: Solicitud,
+  archivosPorObjeto: Record<string, unknown[]> = {},
+) => {
+  mockedApiFetch.mockImplementation(async (path: string) => {
+    if (path === `/solicitudes/${solicitud.id}`) return solicitud;
+    if (path.startsWith("/files?object=")) {
+      const object = new URLSearchParams(path.split("?")[1]).get("object") ?? "";
+      return archivosPorObjeto[object] ?? [];
+    }
+    throw new Error(`ruta no mockeada en el test: ${path}`);
+  });
 };
 
 // Básicos: siempre obligatorios, sin importar el tipo de trabajo.
@@ -93,9 +112,8 @@ describe("EvidenciasUploadDialog - checklist de EPP", () => {
   });
 
   it("muestra el checklist de EPP antes de las pestañas cuando nunca se ha subido evidencia", async () => {
-    const sinEvidencia: Solicitud = { ...baseSolicitud, evidenciaAntes: [], evidenciaDurante: [], evidenciaDespues: [] };
-    mockedApiFetch.mockResolvedValue(sinEvidencia);
-    useSolicitudesStore.setState({ solicitudes: [sinEvidencia], loading: false });
+    mockApiFetchDefault(baseSolicitud);
+    useSolicitudesStore.setState({ solicitudes: [baseSolicitud], loading: false });
 
     render(<EvidenciasUploadDialogHarness solicitudId="sol-1" open />);
 
@@ -112,14 +130,8 @@ describe("EvidenciasUploadDialog - checklist de EPP", () => {
   });
 
   it("protección auditiva aparece en el checklist sin importar el tipo de la solicitud", async () => {
-    const altoRiesgo: Solicitud = {
-      ...baseSolicitud,
-      tipo: "soldadura",
-      evidenciaAntes: [],
-      evidenciaDurante: [],
-      evidenciaDespues: [],
-    };
-    mockedApiFetch.mockResolvedValue(altoRiesgo);
+    const altoRiesgo: Solicitud = { ...baseSolicitud, tipo: "soldadura" };
+    mockApiFetchDefault(altoRiesgo);
     useSolicitudesStore.setState({ solicitudes: [altoRiesgo], loading: false });
 
     render(<EvidenciasUploadDialogHarness solicitudId="sol-1" open />);
@@ -129,9 +141,8 @@ describe("EvidenciasUploadDialog - checklist de EPP", () => {
   });
 
   it("con un tipo que no es de alto riesgo (plomería), marcar solo los básicos habilita 'Confirmar y continuar'", async () => {
-    const sinEvidencia: Solicitud = { ...baseSolicitud, evidenciaAntes: [], evidenciaDurante: [], evidenciaDespues: [] };
-    mockedApiFetch.mockResolvedValue(sinEvidencia);
-    useSolicitudesStore.setState({ solicitudes: [sinEvidencia], loading: false });
+    mockApiFetchDefault(baseSolicitud);
+    useSolicitudesStore.setState({ solicitudes: [baseSolicitud], loading: false });
 
     render(<EvidenciasUploadDialogHarness solicitudId="sol-1" open />);
     await screen.findByText("Antes de subir evidencias");
@@ -160,14 +171,8 @@ describe("EvidenciasUploadDialog - checklist de EPP", () => {
   });
 
   it("con un tipo de alto riesgo (albañilería), marcar solo los básicos no alcanza para habilitar el botón", async () => {
-    const altoRiesgo: Solicitud = {
-      ...baseSolicitud,
-      tipo: "albanileria",
-      evidenciaAntes: [],
-      evidenciaDurante: [],
-      evidenciaDespues: [],
-    };
-    mockedApiFetch.mockResolvedValue(altoRiesgo);
+    const altoRiesgo: Solicitud = { ...baseSolicitud, tipo: "albanileria" };
+    mockApiFetchDefault(altoRiesgo);
     useSolicitudesStore.setState({ solicitudes: [altoRiesgo], loading: false });
 
     render(<EvidenciasUploadDialogHarness solicitudId="sol-1" open />);
@@ -186,14 +191,8 @@ describe("EvidenciasUploadDialog - checklist de EPP", () => {
   });
 
   it("con un tipo de bajo riesgo (pintura), no marcar casco ni protección auditiva igual habilita el botón", async () => {
-    const bajoRiesgo: Solicitud = {
-      ...baseSolicitud,
-      tipo: "pintura",
-      evidenciaAntes: [],
-      evidenciaDurante: [],
-      evidenciaDespues: [],
-    };
-    mockedApiFetch.mockResolvedValue(bajoRiesgo);
+    const bajoRiesgo: Solicitud = { ...baseSolicitud, tipo: "pintura" };
+    mockApiFetchDefault(bajoRiesgo);
     useSolicitudesStore.setState({ solicitudes: [bajoRiesgo], loading: false });
 
     render(<EvidenciasUploadDialogHarness solicitudId="sol-1" open />);
@@ -207,9 +206,8 @@ describe("EvidenciasUploadDialog - checklist de EPP", () => {
 
   it("no vuelve a pedir el checklist al reabrir el diálogo en la misma sesión tras confirmarlo", async () => {
     sessionStorage.setItem("epp-confirmado-sol-1", "1");
-    const sinEvidencia: Solicitud = { ...baseSolicitud, evidenciaAntes: [], evidenciaDurante: [], evidenciaDespues: [] };
-    mockedApiFetch.mockResolvedValue(sinEvidencia);
-    useSolicitudesStore.setState({ solicitudes: [sinEvidencia], loading: false });
+    mockApiFetchDefault(baseSolicitud);
+    useSolicitudesStore.setState({ solicitudes: [baseSolicitud], loading: false });
 
     render(<EvidenciasUploadDialogHarness solicitudId="sol-1" open />);
 
@@ -220,14 +218,14 @@ describe("EvidenciasUploadDialog - checklist de EPP", () => {
   });
 
   it("no muestra el checklist si la solicitud ya tiene evidencia real, incluso en un resubmit 'corrigiendo'", async () => {
-    const conEvidencia: Solicitud = {
-      ...baseSolicitud,
-      estado: "corrigiendo",
-      evidenciaAntes: ["data:image/png;base64,abc"],
-      evidenciaDurante: [],
-      evidenciaDespues: [],
-    };
-    mockedApiFetch.mockResolvedValue(conEvidencia);
+    const conEvidencia: Solicitud = { ...baseSolicitud, estado: "corrigiendo" };
+    // La evidencia previa ahora se detecta vía GET /files?object=evidencia-antes
+    // (ya no es un campo embebido en la solicitud) — ver spec migrar-evidencias-a-files.
+    mockApiFetchDefault(conEvidencia, {
+      "evidencia-antes": [
+        { id: "f1", name: "antes.jpg", path: "/uploads/antes.jpg", object: "evidencia-antes", objectId: conEvidencia.id },
+      ],
+    });
     useSolicitudesStore.setState({ solicitudes: [conEvidencia], loading: false });
 
     render(<EvidenciasUploadDialogHarness solicitudId="sol-1" open />);
@@ -239,9 +237,8 @@ describe("EvidenciasUploadDialog - checklist de EPP", () => {
   });
 
   it("el cliente nunca ve el checklist de EPP, sin importar la evidencia previa", async () => {
-    const sinEvidencia: Solicitud = { ...baseSolicitud, evidenciaAntes: [], evidenciaDurante: [], evidenciaDespues: [] };
-    mockedApiFetch.mockResolvedValue(sinEvidencia);
-    useSolicitudesStore.setState({ solicitudes: [sinEvidencia], loading: false });
+    mockApiFetchDefault(baseSolicitud);
+    useSolicitudesStore.setState({ solicitudes: [baseSolicitud], loading: false });
     useAuthStore.setState({
       user: { username: "cliente1", name: "Cliente Uno", role: "cliente" },
       token: "fake-token",
@@ -262,9 +259,6 @@ describe("EvidenciasUploadDialog - fotos/video adjuntos a la corrección", () =>
     estado: "corrigiendo",
     correcciones: ["Falta pintar el marco de la puerta"],
     correccionesCount: 1,
-    evidenciaAntes: ["data:image/png;base64,antes"],
-    evidenciaDurante: ["data:image/png;base64,durante"],
-    evidenciaDespues: ["data:image/png;base64,despues"],
   };
 
   beforeEach(() => {
@@ -278,17 +272,11 @@ describe("EvidenciasUploadDialog - fotos/video adjuntos a la corrección", () =>
   });
 
   it("pide GET /files?object=correccion y muestra la foto y el video devueltos", async () => {
-    mockedApiFetch.mockImplementation(async (path: string) => {
-      if (path === `/solicitudes/${solicitudCorrigiendo.id}`) {
-        return solicitudCorrigiendo;
-      }
-      if (path === `/files?object=correccion&objectId=${solicitudCorrigiendo.id}`) {
-        return [
-          { id: "file-1", name: "foto1.jpg", path: "uploads/foto1.jpg", object: "correccion", objectId: solicitudCorrigiendo.id },
-          { id: "file-2", name: "video1.mp4", path: "uploads/video1.mp4", object: "correccion", objectId: solicitudCorrigiendo.id },
-        ];
-      }
-      throw new Error(`ruta no mockeada en el test: ${path}`);
+    mockApiFetchDefault(solicitudCorrigiendo, {
+      correccion: [
+        { id: "file-1", name: "foto1.jpg", path: "uploads/foto1.jpg", object: "correccion", objectId: solicitudCorrigiendo.id },
+        { id: "file-2", name: "video1.mp4", path: "uploads/video1.mp4", object: "correccion", objectId: solicitudCorrigiendo.id },
+      ],
     });
 
     render(<EvidenciasUploadDialogHarness solicitudId="sol-1" open />);
@@ -304,15 +292,7 @@ describe("EvidenciasUploadDialog - fotos/video adjuntos a la corrección", () =>
   });
 
   it("no muestra la sección de adjuntos si /files no devuelve nada para esa corrección", async () => {
-    mockedApiFetch.mockImplementation(async (path: string) => {
-      if (path === `/solicitudes/${solicitudCorrigiendo.id}`) {
-        return solicitudCorrigiendo;
-      }
-      if (path === `/files?object=correccion&objectId=${solicitudCorrigiendo.id}`) {
-        return [];
-      }
-      throw new Error(`ruta no mockeada en el test: ${path}`);
-    });
+    mockApiFetchDefault(solicitudCorrigiendo);
 
     render(<EvidenciasUploadDialogHarness solicitudId="sol-1" open />);
 

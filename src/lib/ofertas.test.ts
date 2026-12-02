@@ -28,7 +28,6 @@ const crearSolicitud = (ofertas: Oferta[] = []): Solicitud => ({
   descripcion: "Reparar tubería",
   presupuesto: 150000,
   ubicacion: "Bogotá",
-  fotos: [],
   estado: "publicado",
   ofertas,
   correcciones: [],

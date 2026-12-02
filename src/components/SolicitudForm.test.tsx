@@ -55,16 +55,10 @@ const solicitudCreada: Solicitud = {
   descripcion: "Reparar tubería con fuga en la cocina",
   presupuesto: 200000,
   ubicacion: "Barrio Manga, Cra 21 #29-45",
-  fotos: [],
   estado: "publicado",
   correcciones: [],
   correccionesCount: 0,
   createdAt: "2026-09-26T00:00:00.000Z",
-};
-
-const solicitudConFotos: Solicitud = {
-  ...solicitudCreada,
-  fotos: ["/uploads/foto1.jpg"],
 };
 
 const llenarFormulario = () => {
@@ -99,11 +93,10 @@ describe("SolicitudForm", () => {
     useSolicitudesStore.setState({ solicitudes: [], loading: false });
   });
 
-  it("tras crear la solicitud, sube las fotos y persiste sus URLs con PATCH, guardando el resultado final en el store", async () => {
+  it("tras crear la solicitud, sube las fotos vía /files (sin volver a persistir rutas en la solicitud)", async () => {
     mockedApiFetch
       .mockResolvedValueOnce(solicitudCreada) // POST /solicitudes
-      .mockResolvedValueOnce({ path: ["/uploads/foto1.jpg"] }) // POST /files
-      .mockResolvedValueOnce(solicitudConFotos); // PATCH /solicitudes/:id
+      .mockResolvedValueOnce({ path: ["/uploads/foto1.jpg"] }); // POST /files
 
     render(<SolicitudForm onClose={() => {}} />);
     llenarFormulario();
@@ -116,44 +109,29 @@ describe("SolicitudForm", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /publicar solicitud/i }));
 
-    await waitFor(() => expect(mockedApiFetch).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(mockedApiFetch).toHaveBeenCalledTimes(2));
 
-    // 1) crea la solicitud sin fotos todavía
+    // 1) crea la solicitud (ya sin campo `fotos`, no existe en el DTO)
     expect(mockedApiFetch).toHaveBeenNthCalledWith(
       1,
       "/solicitudes",
-      expect.objectContaining({
-        method: "POST",
-        body: expect.objectContaining({ fotos: [] }),
-      }),
+      expect.objectContaining({ method: "POST" }),
     );
 
-    // 2) sube el archivo real a /files
+    // 2) sube el archivo real a /files, asociado por object/objectId — no hay
+    // un tercer PATCH que vuelva a guardar la ruta en la solicitud, porque la
+    // columna `fotos` ya no existe (se depende enteramente de /files).
     expect(mockedApiFetch).toHaveBeenNthCalledWith(
       2,
       "/files",
       expect.objectContaining({ method: "POST", body: expect.any(FormData) }),
     );
 
-    // 3) persiste las URLs devueltas por /files sobre la solicitud recién creada
-    expect(mockedApiFetch).toHaveBeenNthCalledWith(
-      3,
-      "/solicitudes/sol-1",
-      expect.objectContaining({
-        method: "PATCH",
-        body: expect.objectContaining({
-          id: "sol-1",
-          fotos: ["/uploads/foto1.jpg"],
-        }),
-      }),
-    );
-
-    // El store queda con la solicitud final (fotos reales), sin requerir refetch manual.
     await waitFor(() => {
       const guardada = useSolicitudesStore
         .getState()
         .solicitudes.find((s) => s.id === "sol-1");
-      expect(guardada?.fotos).toEqual(["/uploads/foto1.jpg"]);
+      expect(guardada?.id).toBe("sol-1");
     });
   });
 

@@ -1,7 +1,10 @@
+import { useEffect, useState } from "react";
 import { ImageIcon } from "lucide-react";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import type { SolicitudEstado } from "@/types/solicitud";
+import { useSolicitudesStore, type ArchivoAdjunto } from "@/store/solicitudesStore";
+import { resolveFileUrl } from "@/lib/apiClient";
 
 const ETAPAS = [
   { key: "antes" as const, label: "Antes" },
@@ -10,11 +13,8 @@ const ETAPAS = [
 ];
 
 interface Props {
+  solicitudId: string;
   estado: SolicitudEstado;
-  evidenciaAntes?: string[];
-  evidenciaDurante?: string[];
-  evidenciaDespues?: string[];
-  evidenciaDisputa?: { url: string; autorUsername: string; createdAt: string }[];
 }
 
 const FotosVacias = ({ texto }: { texto: string }) => (
@@ -24,14 +24,19 @@ const FotosVacias = ({ texto }: { texto: string }) => (
   </div>
 );
 
-const FotosGrid = ({ fotos }: { fotos: string[] }) =>
-  fotos.length === 0 ? (
+// El path que devuelve GET /files no trae el "/" inicial que sí incluye la
+// respuesta de POST /files, así que se normaliza antes de resolveFileUrl.
+const resolverRutaArchivo = (path: string) =>
+  resolveFileUrl(path.startsWith("/") ? path : `/${path}`);
+
+const FotosGrid = ({ archivos }: { archivos: ArchivoAdjunto[] }) =>
+  archivos.length === 0 ? (
     <FotosVacias texto="Sin fotos en esta etapa" />
   ) : (
     <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-      {fotos.map((src, i) => (
-        <div key={i} className="relative aspect-square rounded-lg overflow-hidden border bg-muted">
-          <img src={src} alt={`Foto ${i + 1}`} className="w-full h-full object-cover" />
+      {archivos.map((archivo) => (
+        <div key={archivo.id} className="relative aspect-square rounded-lg overflow-hidden border bg-muted">
+          <img src={resolverRutaArchivo(archivo.path)} alt={archivo.name} className="w-full h-full object-cover" />
         </div>
       ))}
     </div>
@@ -40,15 +45,41 @@ const FotosGrid = ({ fotos }: { fotos: string[] }) =>
 // Vista de solo lectura de la evidencia por fases (antes/durante/después +
 // disputa), para el panel de administrador: mismas pestañas que
 // EvidenciasUploadDialog pero sin ningún control de subida — el admin nunca
-// sube evidencia.
-export const EvidenciasReadOnly = ({
-  estado,
-  evidenciaAntes = [],
-  evidenciaDurante = [],
-  evidenciaDespues = [],
-  evidenciaDisputa = [],
-}: Props) => {
-  const mostrarTabDisputa = estado === "disputa" || evidenciaDisputa.length > 0;
+// sube evidencia. Hace su propio fetch a /files dado el id de la solicitud
+// (ver spec migrar-evidencias-a-files): la evidencia ya no viene embebida en
+// la solicitud, así que no tiene sentido que el padre la pida solo para
+// pasarla por props.
+export const EvidenciasReadOnly = ({ solicitudId, estado }: Props) => {
+  const fetchArchivosPorObjeto = useSolicitudesStore((s) => s.fetchArchivosPorObjeto);
+  const [archivos, setArchivos] = useState<{
+    antes: ArchivoAdjunto[];
+    durante: ArchivoAdjunto[];
+    despues: ArchivoAdjunto[];
+    disputa: ArchivoAdjunto[];
+  }>({ antes: [], durante: [], despues: [], disputa: [] });
+
+  useEffect(() => {
+    if (!solicitudId) return;
+    Promise.all([
+      fetchArchivosPorObjeto(solicitudId, "evidencia-antes"),
+      fetchArchivosPorObjeto(solicitudId, "evidencia-durante"),
+      fetchArchivosPorObjeto(solicitudId, "evidencia-despues"),
+      fetchArchivosPorObjeto(solicitudId, "evidencia-disputa"),
+    ])
+      .then(([antes, durante, despues, disputa]) =>
+        setArchivos({
+          antes: Array.isArray(antes) ? antes : [],
+          durante: Array.isArray(durante) ? durante : [],
+          despues: Array.isArray(despues) ? despues : [],
+          disputa: Array.isArray(disputa) ? disputa : [],
+        }),
+      )
+      .catch(() =>
+        setArchivos({ antes: [], durante: [], despues: [], disputa: [] }),
+      );
+  }, [solicitudId, fetchArchivosPorObjeto]);
+
+  const mostrarTabDisputa = estado === "disputa" || archivos.disputa.length > 0;
 
   return (
     <Tabs defaultValue="antes">
@@ -66,34 +97,18 @@ export const EvidenciasReadOnly = ({
       </TabsList>
 
       <TabsContent value="antes">
-        <FotosGrid fotos={evidenciaAntes} />
+        <FotosGrid archivos={archivos.antes} />
       </TabsContent>
       <TabsContent value="durante">
-        <FotosGrid fotos={evidenciaDurante} />
+        <FotosGrid archivos={archivos.durante} />
       </TabsContent>
       <TabsContent value="despues">
-        <FotosGrid fotos={evidenciaDespues} />
+        <FotosGrid archivos={archivos.despues} />
       </TabsContent>
 
       {mostrarTabDisputa && (
         <TabsContent value="disputa">
-          {evidenciaDisputa.length === 0 ? (
-            <FotosVacias texto="Aún no hay evidencia de disputa" />
-          ) : (
-            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-              {evidenciaDisputa.map((item, i) => (
-                <div key={i} className="relative aspect-square rounded-lg overflow-hidden border bg-muted">
-                  <img src={item.url} alt={`Disputa ${i + 1}`} className="w-full h-full object-cover" />
-                  <div className="absolute bottom-0 inset-x-0 bg-black/70 text-white px-1 py-0.5">
-                    <p className="text-[9px] font-medium truncate">{item.autorUsername}</p>
-                    <p className="text-[9px] opacity-80 truncate">
-                      {new Date(item.createdAt).toLocaleString("es-CO")}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+          <FotosGrid archivos={archivos.disputa} />
         </TabsContent>
       )}
     </Tabs>

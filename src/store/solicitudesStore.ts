@@ -28,9 +28,6 @@ interface SolicitudesState {
       | "estado"
       | "clienteUsername"
       | "clienteNombre"
-      | "evidenciaAntes"
-      | "evidenciaDurante"
-      | "evidenciaDespues"
       | "correcciones"
       | "correccionesCount"
     > & {
@@ -46,26 +43,11 @@ interface SolicitudesState {
   actualizar?: (
     data: Omit<
       Solicitud,
-      | "createdAt"
-      | "clienteUsername"
-      | "clienteNombre"
-      | "evidenciaAntes"
-      | "evidenciaDurante"
-      | "evidenciaDespues"
-      | "correcciones"
-      | "correccionesCount"
+      "createdAt" | "clienteUsername" | "clienteNombre" | "correcciones" | "correccionesCount"
     >
   ) => Promise<Solicitud | null>;
-  subirEvidencias: (
-    id: string,
-    data: {
-      antes: string[];
-      durante: string[];
-      despues: string[];
-      nota?: string;
-    }
-  ) => Promise<Solicitud>;
-  subirEvidenciaDisputa: (id: string, fotos: string[]) => Promise<void>;
+  subirEvidencias: (id: string, data: { nota?: string }) => Promise<Solicitud>;
+  subirEvidenciaDisputa: (id: string) => Promise<void>;
   solicitarCorreccion: (id: string, comentario: string) => Promise<Solicitud>;
   abrirDisputa: (id: string, comentario: string) => Promise<Solicitud>;
   resolverDisputa: (
@@ -77,7 +59,10 @@ interface SolicitudesState {
     object: string,
     file: File[]
   ) => Promise<string[]>;
-  fetchArchivosCorreccion: (solicitudId: string) => Promise<ArchivoAdjunto[]>;
+  fetchArchivosPorObjeto: (
+    objectId: string,
+    object: string
+  ) => Promise<ArchivoAdjunto[]>;
   fetchCodigoVerificacion: (
     solicitudId: string
   ) => Promise<{ codigo: string; documentoFallback?: string }>;
@@ -182,12 +167,11 @@ export const useSolicitudesStore = create<SolicitudesState>()((set, get) => ({
     return actualizada;
   },
 
-  subirEvidenciaDisputa: async (id, fotos) => {
+  subirEvidenciaDisputa: async (id) => {
     const actualizada = await apiFetch<Solicitud>(
       `/solicitudes/${id}/evidencia-disputa`,
       {
         method: "PATCH",
-        body: { fotos },
         token: authToken(),
       }
     );
@@ -263,10 +247,12 @@ export const useSolicitudesStore = create<SolicitudesState>()((set, get) => ({
 
   // No se guarda en el estado global: es un fetch puntual bajo demanda (igual
   // que ofertasStore.fetchBySolicitud), no una lista que la vista principal
-  // necesite mantener sincronizada.
-  fetchArchivosCorreccion: (solicitudId) =>
+  // necesite mantener sincronizada. Genérico sobre `object` para que sirva
+  // tanto para fotos/video de corrección como para evidencia de
+  // antes/durante/después/disputa (ver POST /files, mismo endpoint).
+  fetchArchivosPorObjeto: (objectId, object) =>
     apiFetch<ArchivoAdjunto[]>(
-      `/files?object=correccion&objectId=${encodeURIComponent(solicitudId)}`,
+      `/files?object=${encodeURIComponent(object)}&objectId=${encodeURIComponent(objectId)}`,
       { token: authToken() }
     ),
 

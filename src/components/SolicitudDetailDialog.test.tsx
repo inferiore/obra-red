@@ -35,7 +35,6 @@ const solicitudBase: Solicitud = {
   descripcion: "Reparar tubería con fuga",
   presupuesto: 200000,
   ubicacion: "Bogotá",
-  fotos: [],
   estado: "publicado",
   correcciones: [],
   correccionesCount: 0,
@@ -48,33 +47,41 @@ describe("SolicitudDetailDialog", () => {
       user: { username: "trabajador1", name: "Trabajador Uno", role: "trabajador" },
       token: "fake-token",
     });
+    mockedApiFetch.mockReset();
+    // `fotos` ya no viene embebida en la solicitud (ver spec
+    // migrar-evidencias-a-files) — se consulta on-demand vía GET /files.
+    mockedApiFetch.mockResolvedValue([]);
   });
 
-  it("antepone la URL base de la API a las fotos servidas desde disco (/uploads/...)", () => {
+  it("antepone la URL base de la API a las fotos servidas desde disco (/uploads/...)", async () => {
+    mockedApiFetch.mockImplementation(async (path: string) => {
+      if (path.startsWith("/files")) {
+        return [
+          { id: "f1", name: "foto1.jpg", path: "/uploads/foto1.jpg", object: "solicitud", objectId: solicitudBase.id },
+          { id: "f2", name: "foto2.jpg", path: "/uploads/foto2.jpg", object: "solicitud", objectId: solicitudBase.id },
+        ];
+      }
+      return {};
+    });
+
     render(
-      <SolicitudDetailDialog
-        solicitud={{ ...solicitudBase, fotos: ["/uploads/foto1.jpg", "/uploads/foto2.jpg"] }}
-        open
-        onOpenChange={() => {}}
-      />,
+      <SolicitudDetailDialog solicitud={solicitudBase} open onOpenChange={() => {}} />,
     );
 
-    const imagenes = screen.getAllByAltText(/foto-/) as HTMLImageElement[];
+    const imagenes = (await screen.findAllByAltText(/foto-/)) as HTMLImageElement[];
     expect(imagenes).toHaveLength(2);
     expect(imagenes[0].src).toBe("http://localhost:3001/uploads/foto1.jpg");
     expect(imagenes[1].src).toBe("http://localhost:3001/uploads/foto2.jpg");
   });
 
-  it("no muestra la sección de fotos cuando la solicitud no tiene ninguna", () => {
+  it("no muestra la sección de fotos cuando la solicitud no tiene ninguna", async () => {
     render(
-      <SolicitudDetailDialog
-        solicitud={{ ...solicitudBase, fotos: [] }}
-        open
-        onOpenChange={() => {}}
-      />,
+      <SolicitudDetailDialog solicitud={solicitudBase} open onOpenChange={() => {}} />,
     );
 
-    expect(screen.queryByText("Fotos")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText("Fotos")).not.toBeInTheDocument();
+    });
   });
 
   it("muestra el texto de resolución cuando la solicitud tiene resolucionDisputa", () => {
@@ -101,24 +108,18 @@ describe("SolicitudDetailDialog", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("no revienta cuando `fotos` viene undefined, como la trae GET /solicitudes (listado) al abrir una card", () => {
-    // SolicitudesService.findAll excluye la columna `fotos` del `select` por
-    // peso (ver server/src/solicitudes/solicitudes.service.ts), así que el
-    // objeto que Dashboard pasa a este dialog al hacer click en una card no
-    // trae ese campo en absoluto.
-    const { fotos, ...sinFotos } = solicitudBase;
+  it("no revienta si falla el fetch de fotos (ej. error de red)", async () => {
+    mockedApiFetch.mockRejectedValue(new Error("network error"));
 
     expect(() =>
       render(
-        <SolicitudDetailDialog
-          solicitud={sinFotos as typeof solicitudBase}
-          open
-          onOpenChange={() => {}}
-        />,
+        <SolicitudDetailDialog solicitud={solicitudBase} open onOpenChange={() => {}} />,
       ),
     ).not.toThrow();
 
-    expect(screen.queryByText("Fotos")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText("Fotos")).not.toBeInTheDocument();
+    });
   });
 });
 

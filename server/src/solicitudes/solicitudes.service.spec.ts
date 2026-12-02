@@ -321,39 +321,33 @@ describe('SolicitudesService', () => {
 
   describe('subirEvidenciaDisputa', () => {
     const id = 'solicitud-1';
-    const fotos = ['foto1.jpg'];
 
-    it('el cliente puede subir evidencia de disputa', async () => {
+    it('el cliente puede confirmar que subió evidencia de disputa (sin guardar contenido)', async () => {
       repo.findOne.mockResolvedValue({
         id,
         clienteUsername: 'cliente1',
         trabajadorAsignado: 'trabajador1',
         estado: 'disputa',
-        evidenciaDisputa: [],
       });
 
-      const resultado = await service.subirEvidenciaDisputa(id, fotos, 'cliente1');
+      const resultado = await service.subirEvidenciaDisputa(id, 'cliente1');
 
-      expect(resultado.evidenciaDisputa).toEqual([
-        expect.objectContaining({ url: 'foto1.jpg', autorUsername: 'cliente1' }),
-      ]);
-      expect(resultado.evidenciaDisputa[0].createdAt).toEqual(expect.any(String));
+      expect(resultado.estado).toBe('disputa');
+      expect(repo.save).not.toHaveBeenCalled();
     });
 
-    it('el trabajador puede subir evidencia de disputa', async () => {
+    it('el trabajador puede confirmar que subió evidencia de disputa (sin guardar contenido)', async () => {
       repo.findOne.mockResolvedValue({
         id,
         clienteUsername: 'cliente1',
         trabajadorAsignado: 'trabajador1',
         estado: 'disputa',
-        evidenciaDisputa: [],
       });
 
-      const resultado = await service.subirEvidenciaDisputa(id, fotos, 'trabajador1');
+      const resultado = await service.subirEvidenciaDisputa(id, 'trabajador1');
 
-      expect(resultado.evidenciaDisputa).toEqual([
-        expect.objectContaining({ url: 'foto1.jpg', autorUsername: 'trabajador1' }),
-      ]);
+      expect(resultado.estado).toBe('disputa');
+      expect(repo.save).not.toHaveBeenCalled();
     });
 
     it('lanza ForbiddenException si quien sube no es cliente ni trabajador de la solicitud', async () => {
@@ -362,11 +356,10 @@ describe('SolicitudesService', () => {
         clienteUsername: 'cliente1',
         trabajadorAsignado: 'trabajador1',
         estado: 'disputa',
-        evidenciaDisputa: [],
       });
 
       await expect(
-        service.subirEvidenciaDisputa(id, fotos, 'otro-usuario'),
+        service.subirEvidenciaDisputa(id, 'otro-usuario'),
       ).rejects.toBeInstanceOf(ForbiddenException);
     });
 
@@ -376,45 +369,69 @@ describe('SolicitudesService', () => {
         clienteUsername: 'cliente1',
         trabajadorAsignado: 'trabajador1',
         estado: 'ejecucion',
-        evidenciaDisputa: [],
       });
 
       await expect(
-        service.subirEvidenciaDisputa(id, fotos, 'cliente1'),
+        service.subirEvidenciaDisputa(id, 'cliente1'),
       ).rejects.toBeInstanceOf(ConflictException);
     });
+  });
 
-    it('acumula evidencia entre llamadas sucesivas en vez de sobrescribir', async () => {
-      const solicitud: {
-        id: string;
-        clienteUsername: string;
-        trabajadorAsignado: string;
-        estado: string;
-        evidenciaDisputa: { url: string; autorUsername: string; createdAt: string }[];
-      } = {
+  describe('subirEvidencias', () => {
+    const id = 'solicitud-1';
+
+    it('guarda la nota y transiciona a revision cuando el trabajador asignado confirma', async () => {
+      repo.findOne.mockResolvedValue({
         id,
-        clienteUsername: 'cliente1',
         trabajadorAsignado: 'trabajador1',
-        estado: 'disputa',
-        evidenciaDisputa: [],
-      };
-      repo.findOne.mockImplementation(() => Promise.resolve(solicitud));
-      repo.save.mockImplementation((data) => {
-        Object.assign(solicitud, data);
-        return Promise.resolve(solicitud);
+        estado: 'ejecucion',
       });
 
-      await service.subirEvidenciaDisputa(id, ['foto-cliente.jpg'], 'cliente1');
-      const resultado = await service.subirEvidenciaDisputa(
+      const resultado = await service.subirEvidencias(
         id,
-        ['foto-trabajador.jpg'],
+        { nota: 'Quedó listo, revisar por favor' },
         'trabajador1',
       );
 
-      expect(resultado.evidenciaDisputa).toEqual([
-        expect.objectContaining({ url: 'foto-cliente.jpg', autorUsername: 'cliente1' }),
-        expect.objectContaining({ url: 'foto-trabajador.jpg', autorUsername: 'trabajador1' }),
-      ]);
+      expect(resultado.estado).toBe('revision');
+      expect(resultado.evidenciaNota).toBe('Quedó listo, revisar por favor');
+    });
+
+    it('permite confirmar sin nota', async () => {
+      repo.findOne.mockResolvedValue({
+        id,
+        trabajadorAsignado: 'trabajador1',
+        estado: 'corrigiendo',
+      });
+
+      const resultado = await service.subirEvidencias(id, {}, 'trabajador1');
+
+      expect(resultado.estado).toBe('revision');
+      expect(resultado.evidenciaNota).toBeUndefined();
+    });
+
+    it('lanza ForbiddenException si quien confirma no es el trabajador asignado', async () => {
+      repo.findOne.mockResolvedValue({
+        id,
+        trabajadorAsignado: 'trabajador1',
+        estado: 'ejecucion',
+      });
+
+      await expect(
+        service.subirEvidencias(id, { nota: 'listo' }, 'otro-trabajador'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('lanza ConflictException si el estado no es ejecucion ni corrigiendo', async () => {
+      repo.findOne.mockResolvedValue({
+        id,
+        trabajadorAsignado: 'trabajador1',
+        estado: 'revision',
+      });
+
+      await expect(
+        service.subirEvidencias(id, { nota: 'listo' }, 'trabajador1'),
+      ).rejects.toBeInstanceOf(ConflictException);
     });
   });
 

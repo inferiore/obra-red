@@ -35,8 +35,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useToast } from "@/hooks/use-toast";
 import type { Solicitud } from "@/types/solicitud";
-import { useSolicitudesStore } from "@/store/solicitudesStore";
-import { ApiError } from "@/lib/apiClient";
+import { useSolicitudesStore, type ArchivoAdjunto } from "@/store/solicitudesStore";
+import { ApiError, resolveFileUrl } from "@/lib/apiClient";
 
 interface Props {
   solicitud: Solicitud | null;
@@ -64,6 +64,12 @@ export const RevisionTrabajoDialog = ({ solicitud, open, onOpenChange, onAprobar
   const fetchOne = useSolicitudesStore((s) => s.fetchOne);
   const solicitarCorreccion = useSolicitudesStore((s) => s.solicitarCorreccion);
   const adjuntarFotos = useSolicitudesStore((s) => s.adjuntarFotos);
+  const fetchArchivosPorObjeto = useSolicitudesStore((s) => s.fetchArchivosPorObjeto);
+  const [archivosEvidencia, setArchivosEvidencia] = useState<{
+    antes: ArchivoAdjunto[];
+    durante: ArchivoAdjunto[];
+    despues: ArchivoAdjunto[];
+  }>({ antes: [], durante: [], despues: [] });
   const [zoom, setZoom] = useState<{ label: string; src?: string } | null>(null);
   const [checks, setChecks] = useState<boolean[]>([false, false, false]);
   const [showCorreccion, setShowCorreccion] = useState(false);
@@ -74,6 +80,7 @@ export const RevisionTrabajoDialog = ({ solicitud, open, onOpenChange, onAprobar
   const [confirmAprobar, setConfirmAprobar] = useState(false);
   const [confirmDisputa, setConfirmDisputa] = useState(false);
   const [cargandoDetalle, setCargandoDetalle] = useState(false);
+  const [cargandoEvidencia, setCargandoEvidencia] = useState(false);
   const [enviandoCorreccion, setEnviandoCorreccion] = useState(false);
 
   // <video> oculto usado únicamente para leer la duración real del video
@@ -90,14 +97,45 @@ export const RevisionTrabajoDialog = ({ solicitud, open, onOpenChange, onAprobar
     }
   }, [open, solicitudId, fetchOne]);
 
+  // Las evidencias de antes/durante/después ya no vienen embebidas en la
+  // solicitud — se consultan on-demand vía GET /files (ver spec
+  // migrar-evidencias-a-files), igual que ya hacía este diálogo con las fotos
+  // y video de corrección.
+  useEffect(() => {
+    if (!open || !solicitudId) {
+      setArchivosEvidencia({ antes: [], durante: [], despues: [] });
+      return;
+    }
+    setCargandoEvidencia(true);
+    Promise.all([
+      fetchArchivosPorObjeto(solicitudId, "evidencia-antes"),
+      fetchArchivosPorObjeto(solicitudId, "evidencia-durante"),
+      fetchArchivosPorObjeto(solicitudId, "evidencia-despues"),
+    ])
+      .then(([antes, durante, despues]) =>
+        setArchivosEvidencia({
+          antes: Array.isArray(antes) ? antes : [],
+          durante: Array.isArray(durante) ? durante : [],
+          despues: Array.isArray(despues) ? despues : [],
+        }),
+      )
+      .catch(() => setArchivosEvidencia({ antes: [], durante: [], despues: [] }))
+      .finally(() => setCargandoEvidencia(false));
+  }, [open, solicitudId, fetchArchivosPorObjeto]);
+
   if (!solicitud) return null;
 
   const seAbriraDisputa = (solicitud.correccionesCount ?? 0) >= 1;
 
+  // El path que devuelve GET /files no trae el "/" inicial que sí incluye la
+  // respuesta de POST /files, así que se normaliza antes de resolveFileUrl.
+  const resolverRutaArchivo = (path: string) =>
+    resolveFileUrl(path.startsWith("/") ? path : `/${path}`);
+
   const evidencias = [
-    { ...ETAPAS[0], fotos: solicitud.evidenciaAntes ?? [] },
-    { ...ETAPAS[1], fotos: solicitud.evidenciaDurante ?? [] },
-    { ...ETAPAS[2], fotos: solicitud.evidenciaDespues ?? [] },
+    { ...ETAPAS[0], fotos: archivosEvidencia.antes },
+    { ...ETAPAS[1], fotos: archivosEvidencia.durante },
+    { ...ETAPAS[2], fotos: archivosEvidencia.despues },
   ];
 
   const reset = () => {
@@ -267,7 +305,7 @@ export const RevisionTrabajoDialog = ({ solicitud, open, onOpenChange, onAprobar
                   </h3>
                 </div>
 
-                {cargandoDetalle ? (
+                {cargandoDetalle || cargandoEvidencia ? (
                   <div className="rounded-lg border bg-muted/30 py-10 flex flex-col items-center justify-center text-muted-foreground">
                     <ImageIcon size={24} className="mb-2 opacity-60 animate-pulse" />
                     <span className="text-sm">Cargando evidencias...</span>
@@ -285,9 +323,11 @@ export const RevisionTrabajoDialog = ({ solicitud, open, onOpenChange, onAprobar
                         </div>
                       ) : (
                         <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                          {ev.fotos.map((src, i) => (
+                          {ev.fotos.map((archivo, i) => {
+                            const src = resolverRutaArchivo(archivo.path);
+                            return (
                             <button
-                              key={i}
+                              key={archivo.id}
                               type="button"
                               onClick={() => setZoom({ label: `${ev.label} ${i + 1}`, src })}
                               className="group relative aspect-square rounded-lg overflow-hidden border bg-muted hover:border-primary/40 transition-all"
@@ -303,7 +343,8 @@ export const RevisionTrabajoDialog = ({ solicitud, open, onOpenChange, onAprobar
                                 </span>
                               </div>
                             </button>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </div>

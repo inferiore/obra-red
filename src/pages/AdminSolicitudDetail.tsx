@@ -260,13 +260,7 @@ const AdminSolicitudDetail = () => {
                 <CardTitle className="text-base">Evidencia</CardTitle>
               </CardHeader>
               <CardContent>
-                <EvidenciasReadOnly
-                  estado={solicitud.estado}
-                  evidenciaAntes={solicitud.evidenciaAntes}
-                  evidenciaDurante={solicitud.evidenciaDurante}
-                  evidenciaDespues={solicitud.evidenciaDespues}
-                  evidenciaDisputa={solicitud.evidenciaDisputa}
-                />
+                <EvidenciasReadOnly solicitudId={solicitud.id} estado={solicitud.estado} />
               </CardContent>
             </Card>
 

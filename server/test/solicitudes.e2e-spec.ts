@@ -6,7 +6,12 @@ import { configureApp } from '../src/bootstrap';
 
 const makeBase64Photo = (sizeBytes: number) => `data:image/png;base64,${'A'.repeat(sizeBytes)}`;
 
-describe('Solicitudes body size limit (e2e)', () => {
+// Las fotos de una solicitud ya no se mandan como base64 en este body — se
+// suben por separado vía POST /files (object: "solicitud") y se consultan
+// por objectId. `fotos` ya no existe en CreateSolicitudDto, así que este
+// describe ahora confirma ese nuevo contrato en lugar del límite de tamaño
+// de body (ver spec 2026-10-27-migrar-evidencias-a-files.md).
+describe('POST /solicitudes fotos contract (e2e)', () => {
   let app: INestApplication;
   let token: string;
 
@@ -32,9 +37,7 @@ describe('Solicitudes body size limit (e2e)', () => {
     await app.close();
   });
 
-  it('accepts a solicitud with photos that exceed the old 100kb default body limit', async () => {
-    const fotos = [makeBase64Photo(100_000), makeBase64Photo(100_000), makeBase64Photo(100_000)];
-
+  it('crea la solicitud sin necesitar fotos en el body', async () => {
     const res = await request(app.getHttpServer())
       .post('/solicitudes')
       .set('Authorization', `Bearer ${token}`)
@@ -43,28 +46,28 @@ describe('Solicitudes body size limit (e2e)', () => {
         descripcion: 'Fuga de agua en la cocina, revisar tuberia principal.',
         presupuesto: 250000,
         ubicacion: 'Manga, Cartagena',
-        fotos,
       });
 
     expect(res.status).toBe(201);
-    expect(res.body.fotos).toHaveLength(3);
+    expect(res.body.fotos).toBeUndefined();
   });
 
-  it('still rejects a payload larger than the configured body size limit', async () => {
-    const fotos = [makeBase64Photo(60 * 1024 * 1024)];
+  it('ignora el campo fotos si se envía (ya no se persiste, debe usarse POST /files)', async () => {
+    const fotos = [makeBase64Photo(1000), makeBase64Photo(1000)];
 
     const res = await request(app.getHttpServer())
       .post('/solicitudes')
       .set('Authorization', `Bearer ${token}`)
       .send({
         tipo: 'plomeria',
-        descripcion: 'Solicitud con fotos demasiado pesadas.',
+        descripcion: 'Solicitud que manda fotos legacy en el body.',
         presupuesto: 250000,
         ubicacion: 'Manga, Cartagena',
         fotos,
       });
 
-    expect(res.status).toBe(413);
+    expect(res.status).toBe(201);
+    expect(res.body.fotos).toBeUndefined();
   });
 });
 

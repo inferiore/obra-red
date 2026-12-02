@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { DollarSign, MapPin, User, Calendar, Send, MessageSquare, Info, Trash2 } from "lucide-react";
 import {
   Dialog,
@@ -28,7 +28,7 @@ import { TIPOS_TRABAJO, type Solicitud } from "@/types/solicitud";
 import { useToast } from "@/hooks/use-toast";
 import { useOfertasStore } from "@/store/ofertasStore";
 import { useAuthStore } from "@/store/authStore";
-import { useSolicitudesStore } from "@/store/solicitudesStore";
+import { useSolicitudesStore, type ArchivoAdjunto } from "@/store/solicitudesStore";
 import { ApiError, resolveFileUrl } from "@/lib/apiClient";
 import { tieneOfertaPendiente } from "@/lib/ofertas";
 
@@ -64,6 +64,7 @@ export const SolicitudDetailDialog = ({ solicitud, open, onOpenChange, onOfertaE
   const { toast } = useToast();
   const crearOferta = useOfertasStore((s) => s.crear);
   const eliminarSolicitud = useSolicitudesStore((s) => s.eliminar);
+  const fetchArchivosPorObjeto = useSolicitudesStore((s) => s.fetchArchivosPorObjeto);
   const username = useAuthStore((s) => s.user?.username);
   const [showOferta, setShowOferta] = useState(false);
   const [monto, setMonto] = useState("");
@@ -71,6 +72,22 @@ export const SolicitudDetailDialog = ({ solicitud, open, onOpenChange, onOfertaE
   const [fechaInicio, setFechaInicio] = useState("");
   const [enviando, setEnviando] = useState(false);
   const [confirmEliminar, setConfirmEliminar] = useState(false);
+  const [fotos, setFotos] = useState<ArchivoAdjunto[]>([]);
+
+  const solicitudId = solicitud?.id;
+
+  // `fotos` ya no viene embebida en la solicitud (ver spec migrar-evidencias-a-files):
+  // se consulta on-demand vía GET /files?object=solicitud, igual que el resto de
+  // evidencias ya migradas a este patrón.
+  useEffect(() => {
+    if (!open || !solicitudId) {
+      setFotos([]);
+      return;
+    }
+    fetchArchivosPorObjeto(solicitudId, "solicitud")
+      .then((archivos) => setFotos(Array.isArray(archivos) ? archivos : []))
+      .catch(() => setFotos([]));
+  }, [open, solicitudId, fetchArchivosPorObjeto]);
 
   if (!solicitud) return null;
 
@@ -219,14 +236,14 @@ export const SolicitudDetailDialog = ({ solicitud, open, onOpenChange, onOfertaE
                 <p className="text-sm mt-1 font-medium">{solicitud.clienteNombre}</p>
               </section>
 
-              {(solicitud.fotos?.length ?? 0) > 0 && (
+              {fotos.length > 0 && (
                 <section>
                   <h4 className="text-sm font-semibold mb-2">Fotos</h4>
                   <div className="grid grid-cols-3 gap-2">
-                    {(solicitud.fotos ?? []).map((src, i) => (
+                    {fotos.map((foto, i) => (
                       <img
-                        key={i}
-                        src={resolveFileUrl(src)}
+                        key={foto.id}
+                        src={resolveFileUrl(foto.path.startsWith("/") ? foto.path : `/${foto.path}`)}
                         alt={`foto-${i}`}
                         className="w-full h-24 object-cover rounded-md border"
                       />
