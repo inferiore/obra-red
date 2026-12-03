@@ -3,6 +3,7 @@ import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { OfertasService } from '../src/ofertas/ofertas.service';
 
 // Regresión de un bug real en producción: PATCH /solicitudes/:id/evidencias
 // solía aceptar fotos de antes/durante/después como base64 directamente en
@@ -41,9 +42,11 @@ describe('PATCH /solicitudes/:id/evidencias (e2e)', () => {
         fechaInicio: new Date().toISOString().slice(0, 10),
       });
 
-    await request(app.getHttpServer())
-      .patch(`/ofertas/${oferta.body.id}/aceptar`)
-      .set('Authorization', `Bearer ${clienteToken}`);
+    // PATCH /ofertas/:id/aceptar ya no existe como endpoint HTTP público (se
+    // eliminó por seguridad: aceptar una oferta ahora depende de que el
+    // webhook de pago de Bold confirme el cobro) — se invoca el método del
+    // service directamente, igual que lo haría el handler del webhook.
+    await app.get(OfertasService).aceptar(oferta.body.id);
 
     return solicitud.body.id;
   };

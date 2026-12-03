@@ -3,6 +3,7 @@ import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { OfertasService } from '../src/ofertas/ofertas.service';
 
 const makeBase64Photo = (sizeBytes: number) => `data:image/png;base64,${'A'.repeat(sizeBytes)}`;
 
@@ -168,9 +169,13 @@ describe('PATCH /solicitudes/:id/resolver-disputa (e2e)', () => {
         fechaInicio: new Date().toISOString().slice(0, 10),
       });
 
-    await request(app.getHttpServer())
-      .patch(`/ofertas/${oferta.body.id}/aceptar`)
-      .set('Authorization', `Bearer ${clienteToken}`);
+    // PATCH /ofertas/:id/aceptar ya no existe como endpoint HTTP público
+    // (se eliminó por seguridad: aceptar una oferta ahora depende de que el
+    // webhook de pago de Bold confirme el cobro) — para este test, que solo
+    // necesita una solicitud en 'ejecucion' para ejercitar resolver-disputa,
+    // se invoca el método del service directamente, igual que lo haría el
+    // handler del webhook.
+    await app.get(OfertasService).aceptar(oferta.body.id);
 
     const disputa = await request(app.getHttpServer())
       .patch(`/solicitudes/${solicitudId}/abrir-disputa`)

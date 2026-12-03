@@ -17,6 +17,7 @@ import { AbrirDisputaDto } from './dto/abrir-disputa.dto';
 import { OfertaEnriquecida, OfertasService } from '../ofertas/ofertas.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { UsersService } from '../users/users.service';
+import { PagosService } from '../pagos/pagos.service';
 import { generarCodigoVerificacion } from './verificacion-codigo.util';
 
 export type SolicitudConOfertas = Solicitud & { ofertas: OfertaEnriquecida[] };
@@ -60,6 +61,7 @@ export class SolicitudesService {
     private readonly ofertasService: OfertasService,
     private readonly notificacionesService: NotificacionesService,
     private readonly usersService: UsersService,
+    private readonly pagosService: PagosService,
   ) {}
 
   private async notificar(
@@ -184,18 +186,36 @@ export class SolicitudesService {
         'solicitud',
         guardada.id,
       );
-    } else if (dto.estado === 'finalizado' && guardada.trabajadorAsignado) {
-      await this.notificar(
-        guardada.trabajadorAsignado,
-        'solicitud_finalizada',
-        'Tu trabajo fue marcado como finalizado',
-        guardada.id,
-        'solicitud',
-        guardada.id,
-      );
+    } else if (dto.estado === 'finalizado') {
+      // Camino normal (sin disputa): el cliente aprueba el trabajo
+      // entregado, así que el pago retenido pasa a liberado — solo cambio
+      // de estado interno, sin llamar a Bold (el dinero ya estaba en la
+      // cuenta de ObraRed desde que se aprobó el cobro).
+      await this.liberarPagoPorFinalizacion(guardada.id);
+      if (guardada.trabajadorAsignado) {
+        await this.notificar(
+          guardada.trabajadorAsignado,
+          'solicitud_finalizada',
+          'Tu trabajo fue marcado como finalizado',
+          guardada.id,
+          'solicitud',
+          guardada.id,
+        );
+      }
     }
 
     return guardada;
+  }
+
+  private async liberarPagoPorFinalizacion(solicitudId: string): Promise<void> {
+    const pago = await this.pagosService.findBySolicitud(solicitudId);
+    if (!pago) {
+      this.logger.warn(
+        `No hay un pago asociado a la solicitud ${solicitudId} para liberar al finalizar`,
+      );
+      return;
+    }
+    await this.pagosService.marcarEstado(pago.id, 'liberado');
   }
 
   async actualizar(id: string, dto: UpdateSolicitudDto): Promise<Solicitud> {
@@ -323,6 +343,10 @@ export class SolicitudesService {
     }
     const guardada = await this.repo.save(solicitud);
 
+    if (resolucion !== 'reanudar') {
+      await this.resolverPagoDeDisputa(guardada.id, resolucion);
+    }
+
     const { mensajeCliente, mensajeTrabajador } =
       mensajesResolucionDisputa(resolucion);
 
@@ -346,6 +370,36 @@ export class SolicitudesService {
     }
 
     return guardada;
+  }
+
+  // Bold no reembolsa montos parciales (confirmado contra su esquema de
+  // /v1/payment/refund/v2, sin campo de monto) — por eso 'mitad' nunca llama
+  // al provider, solo marca el pago para reconciliación manual del equipo.
+  private async resolverPagoDeDisputa(
+    solicitudId: string,
+    resolucion: 'trabajador' | 'cliente' | 'mitad',
+  ): Promise<void> {
+    const pago = await this.pagosService.findBySolicitud(solicitudId);
+    if (!pago) {
+      this.logger.warn(
+        `No hay un pago asociado a la solicitud ${solicitudId} para resolver la disputa`,
+      );
+      return;
+    }
+
+    if (resolucion === 'cliente') {
+      await this.pagosService.reembolsar(
+        pago.id,
+        'Disputa resuelta a favor del cliente',
+      );
+    } else if (resolucion === 'mitad') {
+      await this.pagosService.marcarEstado(
+        pago.id,
+        'pendiente_reconciliacion_manual',
+      );
+    } else {
+      await this.pagosService.marcarEstado(pago.id, 'liberado');
+    }
   }
 
   private async notificarDisputa(solicitud: Solicitud): Promise<void> {

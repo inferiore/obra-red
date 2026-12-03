@@ -18,6 +18,8 @@ import { Notificacion } from './notificaciones/notificacion.entity';
 import { NotificacionesModule } from './notificaciones/notificaciones.module';
 import { Mensaje } from './mensajes/mensaje.entity';
 import { MensajesModule } from './mensajes/mensajes.module';
+import { Pago } from './pagos/pago.entity';
+import { PagosModule } from './pagos/pagos.module';
 
 @Module({
   imports: [
@@ -25,7 +27,16 @@ import { MensajesModule } from './mensajes/mensajes.module';
     TypeOrmModule.forRoot({
       type: 'sqlite',
       database: process.env.DB_PATH ?? 'obrared.sqlite',
-      entities: [User, Solicitud, Oferta, Calificacion, File, Notificacion, Mensaje],
+      entities: [
+        User,
+        Solicitud,
+        Oferta,
+        Calificacion,
+        File,
+        Notificacion,
+        Mensaje,
+        Pago,
+      ],
       migrations: ['dist/database/migrations/*.js'],
       // In-memory DB (e2e tests) has no migrations to run against, so build
       // its schema straight from the entities instead.
@@ -48,6 +59,7 @@ import { MensajesModule } from './mensajes/mensajes.module';
     NotificacionesModule,
     MensajesModule,
     UploadsModule,
+    PagosModule,
   ],
   controllers: [AppController],
   providers: [AppService],

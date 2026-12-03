@@ -4,12 +4,14 @@ import {
   Lock,
   ShieldCheck,
   CheckCircle2,
+  XCircle,
   Loader2,
   Smartphone,
   Building2,
   ArrowRight,
   Sparkles,
   IdCard,
+  RotateCcw,
 } from "lucide-react";
 import {
   Dialog,
@@ -25,6 +27,10 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
+import { useToast } from "@/hooks/use-toast";
+import { ApiError } from "@/lib/apiClient";
+import { armarDeviceFingerprint } from "@/lib/deviceFingerprint";
+import { usePagosStore, type PagoEstado } from "@/store/pagosStore";
 import type { Solicitud } from "@/types/solicitud";
 import type { Oferta } from "@/lib/ofertas";
 import { TIPOS_TRABAJO } from "@/types/solicitud";
@@ -53,9 +59,14 @@ type Metodo = "tarjeta" | "pse" | "nequi";
 
 const METODOS = [
   { id: "tarjeta" as const, label: "Tarjeta de crédito/débito", desc: "Visa, Mastercard, Amex", icon: CreditCard },
-  { id: "pse" as const, label: "PSE", desc: "Débito desde tu banco", icon: Building2 },
-  { id: "nequi" as const, label: "Nequi / Daviplata", desc: "Pago desde billetera", icon: Smartphone },
+  { id: "pse" as const, label: "PSE", desc: "Próximamente", icon: Building2 },
+  { id: "nequi" as const, label: "Nequi / Daviplata", desc: "Próximamente", icon: Smartphone },
 ];
+
+const INTERVALO_POLLING_MS = 3500;
+const TARDANDO_MS = 60000;
+
+const ESTADOS_APROBADOS: PagoEstado[] = ["retenido", "aprobado"];
 
 export const PagoFlowDialog = ({
   solicitud,
@@ -66,12 +77,20 @@ export const PagoFlowDialog = ({
   onIrAlSeguimiento,
   onVerCarnet,
 }: Props) => {
-  const [step, setStep] = useState<"pago" | "procesando" | "exito">("pago");
+  const { toast } = useToast();
+  const crearIntentoPago = usePagosStore((s) => s.crearIntento);
+  const ejecutarPago = usePagosStore((s) => s.ejecutar);
+  const consultarEstadoPago = usePagosStore((s) => s.consultarEstado);
+
+  const [step, setStep] = useState<"pago" | "procesando" | "exito" | "error">("pago");
   const [metodo, setMetodo] = useState<Metodo>("tarjeta");
   const [numero, setNumero] = useState("");
   const [vence, setVence] = useState("");
   const [cvv, setCvv] = useState("");
   const [titular, setTitular] = useState("");
+  const [pagando, setPagando] = useState(false);
+  const [pagoId, setPagoId] = useState<string | null>(null);
+  const [tardando, setTardando] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -81,29 +100,112 @@ export const PagoFlowDialog = ({
       setCvv("");
       setTitular("");
       setMetodo("tarjeta");
+      setPagando(false);
+      setPagoId(null);
+      setTardando(false);
     }
   }, [open]);
 
+  // Polling a GET /pagos/:id/estado (mismo patrón que ChatSolicitudDialog):
+  // llamada inmediata + setInterval, con cleanup en el return. El webhook de
+  // Bold es la fuente de verdad del estado real; esto solo refleja lo que el
+  // backend ya decidió, nunca llama a Bold directamente.
+  useEffect(() => {
+    if (step !== "procesando" || !pagoId) return;
+
+    let activo = true;
+    const inicio = Date.now();
+    setTardando(false);
+
+    const consultar = async () => {
+      try {
+        const estado = await consultarEstadoPago(pagoId);
+        if (!activo) return;
+
+        if (ESTADOS_APROBADOS.includes(estado)) {
+          activo = false;
+          clearInterval(intervalo);
+          setStep("exito");
+          if (solicitud && oferta) onPagoCompletado(solicitud.id, oferta);
+          return;
+        }
+
+        if (estado === "rechazado") {
+          activo = false;
+          clearInterval(intervalo);
+          setStep("error");
+          return;
+        }
+
+        // Sigue "pendiente" (u otro estado transitorio): seguimos esperando,
+        // sin cancelar el pago — Bold ya lo está procesando igual.
+        if (Date.now() - inicio >= TARDANDO_MS) setTardando(true);
+      } catch {
+        // Error de red consultando el estado: se reintenta en el próximo
+        // tick, no se interrumpe el polling por una falla puntual.
+      }
+    };
+
+    const intervalo = setInterval(consultar, INTERVALO_POLLING_MS);
+    consultar();
+
+    return () => {
+      activo = false;
+      clearInterval(intervalo);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, pagoId]);
+
   if (!solicitud || !oferta) return null;
 
+  // Sin comisión de plataforma en este flujo por ahora (decisión del
+  // negocio, pendiente de resolver en otro momento, posiblemente
+  // descontándola del pago al trabajador) — el cliente ve y paga
+  // exactamente oferta.precio, igual a lo que el backend cobra contra Bold.
   const total = oferta.precio;
-  const comision = Math.round(total * 0.05);
-  const granTotal = total + comision;
 
+  // Solo tarjeta está soportado en esta primera versión (PSE/Nequi quedan
+  // visibles como "próximamente" pero no habilitan el botón de pago, ya
+  // que el backend solo sabe ejecutar pagos con datos de tarjeta por ahora).
   const formValido =
-    metodo !== "tarjeta" ||
-    (numero.replace(/\s/g, "").length >= 13 &&
-      /^\d{2}\/\d{2}$/.test(vence) &&
-      cvv.length >= 3 &&
-      titular.trim().length >= 3);
+    metodo === "tarjeta" &&
+    numero.replace(/\s/g, "").length >= 13 &&
+    /^\d{2}\/\d{2}$/.test(vence) &&
+    cvv.length >= 3 &&
+    titular.trim().length >= 3;
 
-  const handlePagar = () => {
-    if (!formValido) return;
-    setStep("procesando");
-    setTimeout(() => {
-      setStep("exito");
-      onPagoCompletado(solicitud.id, oferta);
-    }, 1600);
+  const handlePagar = async () => {
+    if (!formValido || pagando) return;
+    setPagando(true);
+    try {
+      const deviceFingerprint = armarDeviceFingerprint();
+      const nuevoPagoId = await crearIntentoPago(oferta.id, deviceFingerprint);
+      setPagoId(nuevoPagoId);
+      await ejecutarPago(
+        nuevoPagoId,
+        { numero: numero.replace(/\s/g, ""), vencimiento: vence, cvv, titular },
+        deviceFingerprint
+      );
+      setStep("procesando");
+    } catch (err) {
+      const mensaje =
+        err instanceof ApiError ? err.message : "No se pudo procesar el pago. Intenta de nuevo.";
+      toast({
+        title: "Error al procesar el pago",
+        description: mensaje,
+        variant: "destructive",
+      });
+      setStep("pago");
+    } finally {
+      setPagando(false);
+    }
+  };
+
+  const handleReintentar = () => {
+    // Se mantienen los datos de tarjeta ya ingresados; se descarta el pagoId
+    // rechazado, un reintento crea un intento nuevo en Bold.
+    setPagoId(null);
+    setStep("pago");
   };
 
   const handleSeguimiento = () => {
@@ -143,23 +245,10 @@ export const PagoFlowDialog = ({
 
                   <Separator className="my-3" />
 
-                  <div className="space-y-1.5 text-sm">
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Servicio</span>
-                      <span>{formatCOP(total)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Comisión plataforma (5%)</span>
-                      <span>{formatCOP(comision)}</span>
-                    </div>
-                  </div>
-
-                  <Separator className="my-3" />
-
                   <div className="flex items-end justify-between">
                     <span className="text-sm text-muted-foreground">Total a pagar</span>
                     <span className="text-2xl sm:text-3xl font-bold text-primary">
-                      {formatCOP(granTotal)}
+                      {formatCOP(total)}
                     </span>
                   </div>
                 </div>
@@ -270,7 +359,7 @@ export const PagoFlowDialog = ({
 
                 {metodo !== "tarjeta" && (
                   <div className="rounded-xl border bg-muted/30 p-4 text-sm text-muted-foreground">
-                    Serás redirigido a la pasarela segura para completar el pago.
+                    Este método de pago estará disponible próximamente. Por ahora, paga con tarjeta.
                   </div>
                 )}
 
@@ -299,10 +388,10 @@ export const PagoFlowDialog = ({
               </Button>
               <Button
                 className="sm:flex-[2] bg-emerald-600 hover:bg-emerald-700 text-white shadow-elevated transition-transform active:scale-[0.98] disabled:bg-muted disabled:text-muted-foreground"
-                disabled={!formValido}
+                disabled={!formValido || pagando}
                 onClick={handlePagar}
               >
-                <Lock size={16} />
+                {pagando ? <Loader2 size={16} className="animate-spin" /> : <Lock size={16} />}
                 Pagar y asegurar servicio
               </Button>
             </div>
@@ -314,8 +403,35 @@ export const PagoFlowDialog = ({
             <Loader2 size={48} className="text-primary animate-spin" />
             <p className="text-lg font-semibold">Procesando tu pago...</p>
             <p className="text-sm text-muted-foreground max-w-sm">
-              No cierres esta ventana. Estamos asegurando los fondos en escrow.
+              No cierres esta ventana. Estamos confirmando el pago con la pasarela.
             </p>
+            {tardando && (
+              <p className="text-sm text-amber-600 max-w-sm">
+                Esto está tardando más de lo normal. Tu pago sigue en proceso, no lo canceles cerrando esta
+                ventana — puede tardar un poco más en confirmarse.
+              </p>
+            )}
+          </div>
+        )}
+
+        {step === "error" && (
+          <div className="row-span-3 flex flex-col items-center justify-center px-6 py-16 text-center gap-4">
+            <div className="h-16 w-16 rounded-full bg-destructive/10 text-destructive flex items-center justify-center">
+              <XCircle size={32} />
+            </div>
+            <p className="text-lg font-semibold">No pudimos procesar tu pago</p>
+            <p className="text-sm text-muted-foreground max-w-sm">
+              El pago fue rechazado por la pasarela. Verifica los datos de tu tarjeta o intenta con otra.
+            </p>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => onOpenChange(false)}>
+                Cancelar
+              </Button>
+              <Button onClick={handleReintentar}>
+                <RotateCcw size={16} />
+                Reintentar
+              </Button>
+            </div>
           </div>
         )}
 
@@ -344,7 +460,7 @@ export const PagoFlowDialog = ({
                   </Badge>
                   <p className="text-xs text-muted-foreground">Monto asegurado</p>
                   <p className="text-3xl font-bold text-emerald-700 mt-0.5">
-                    {formatCOP(granTotal)}
+                    {formatCOP(total)}
                   </p>
                 </div>
 

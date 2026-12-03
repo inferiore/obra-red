@@ -1,0 +1,248 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+
+const crearIntentoMock = vi.fn();
+const ejecutarMock = vi.fn();
+const consultarEstadoMock = vi.fn();
+
+// PagoFlowDialog solo usa usePagosStore vía selectores — un store falso con
+// la misma forma alcanza y evita depender de apiFetch real (mismo patrón que
+// ChatSolicitudDialog.test.tsx usa para mensajesStore).
+let pagosState: {
+  crearIntento: typeof crearIntentoMock;
+  ejecutar: typeof ejecutarMock;
+  consultarEstado: typeof consultarEstadoMock;
+};
+
+vi.mock("@/store/pagosStore", () => ({
+  usePagosStore: (selector: (state: typeof pagosState) => unknown) => selector(pagosState),
+}));
+
+const toastMock = vi.fn();
+vi.mock("@/hooks/use-toast", () => ({
+  useToast: () => ({ toast: toastMock }),
+}));
+
+vi.mock("@/lib/apiClient", () => ({
+  ApiError: class ApiError extends Error {
+    status: number;
+    constructor(message: string, status = 400) {
+      super(message);
+      this.status = status;
+    }
+  },
+}));
+
+import { PagoFlowDialog } from "@/components/PagoFlowDialog";
+import { ApiError as FakeApiError } from "@/lib/apiClient";
+import type { Solicitud } from "@/types/solicitud";
+import type { Oferta } from "@/lib/ofertas";
+
+const flushPromises = () => vi.advanceTimersByTimeAsync(0);
+
+const solicitud: Solicitud = {
+  id: "sol-1",
+  clienteUsername: "cliente1",
+  clienteNombre: "Cliente Uno",
+  tipo: "plomeria",
+  descripcion: "Reparar tubería con fuga",
+  presupuesto: 200000,
+  ubicacion: "Bogotá",
+  estado: "publicado",
+  correcciones: [],
+  correccionesCount: 0,
+  createdAt: "2026-09-01T00:00:00.000Z",
+};
+
+const oferta: Oferta = {
+  id: "oferta-1",
+  solicitudId: "sol-1",
+  trabajadorUsername: "trabajador1",
+  nombre: "Juan Pérez",
+  fotoUrl: "",
+  calificacion: 4.8,
+  trabajosCompletados: 12,
+  verificado: true,
+  precio: 180000,
+  tiempoEstimadoDias: 3,
+  fechaInicio: "2026-09-05",
+  mensaje: "Puedo empezar pronto",
+  estado: "pendiente",
+  createdAt: "2026-09-01T00:00:00.000Z",
+};
+
+const llenarTarjeta = () => {
+  fireEvent.change(screen.getByLabelText("Número de tarjeta"), {
+    target: { value: "4242424242424242" },
+  });
+  fireEvent.change(screen.getByLabelText("Vencimiento"), { target: { value: "1230" } });
+  fireEvent.change(screen.getByLabelText("CVV"), { target: { value: "123" } });
+  fireEvent.change(screen.getByLabelText("Titular"), { target: { value: "Juan Pérez" } });
+};
+
+describe("PagoFlowDialog", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    crearIntentoMock.mockReset();
+    ejecutarMock.mockReset();
+    consultarEstadoMock.mockReset();
+    toastMock.mockReset();
+    pagosState = {
+      crearIntento: crearIntentoMock,
+      ejecutar: ejecutarMock,
+      consultarEstado: consultarEstadoMock,
+    };
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("mantiene el botón de pagar deshabilitado con datos de tarjeta incompletos/invalidos", () => {
+    render(
+      <PagoFlowDialog
+        solicitud={solicitud}
+        oferta={oferta}
+        open
+        onOpenChange={() => {}}
+        onPagoCompletado={() => {}}
+      />,
+    );
+
+    const boton = screen.getByRole("button", { name: /Pagar y asegurar servicio/i });
+    expect(boton).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Número de tarjeta"), {
+      target: { value: "4242" }, // muy corto
+    });
+    fireEvent.change(screen.getByLabelText("Vencimiento"), { target: { value: "1230" } });
+    fireEvent.change(screen.getByLabelText("CVV"), { target: { value: "123" } });
+    fireEvent.change(screen.getByLabelText("Titular"), { target: { value: "Juan Pérez" } });
+
+    expect(boton).toBeDisabled();
+  });
+
+  it("aplica las máscaras de número/vencimiento igual que antes", () => {
+    render(
+      <PagoFlowDialog
+        solicitud={solicitud}
+        oferta={oferta}
+        open
+        onOpenChange={() => {}}
+        onPagoCompletado={() => {}}
+      />,
+    );
+
+    const numeroInput = screen.getByLabelText("Número de tarjeta") as HTMLInputElement;
+    fireEvent.change(numeroInput, { target: { value: "4242424242424242" } });
+    expect(numeroInput.value).toBe("4242 4242 4242 4242");
+
+    const venceInput = screen.getByLabelText("Vencimiento") as HTMLInputElement;
+    fireEvent.change(venceInput, { target: { value: "1230" } });
+    expect(venceInput.value).toBe("12/30");
+  });
+
+  it("flujo feliz: crea el intento, ejecuta el pago, hace polling y llega a éxito", async () => {
+    crearIntentoMock.mockResolvedValue("pago-1");
+    ejecutarMock.mockResolvedValue(undefined);
+    consultarEstadoMock
+      .mockResolvedValueOnce("pendiente")
+      .mockResolvedValueOnce("pendiente")
+      .mockResolvedValueOnce("retenido");
+
+    const onPagoCompletado = vi.fn();
+
+    render(
+      <PagoFlowDialog
+        solicitud={solicitud}
+        oferta={oferta}
+        open
+        onOpenChange={() => {}}
+        onPagoCompletado={onPagoCompletado}
+      />,
+    );
+
+    llenarTarjeta();
+    fireEvent.click(screen.getByRole("button", { name: /Pagar y asegurar servicio/i }));
+    await flushPromises();
+
+    expect(crearIntentoMock).toHaveBeenCalledWith(
+      "oferta-1",
+      expect.objectContaining({ device_type: expect.any(String) }),
+    );
+    expect(ejecutarMock).toHaveBeenCalledWith(
+      "pago-1",
+      { numero: "4242424242424242", vencimiento: "12/30", cvv: "123", titular: "Juan Pérez" },
+      expect.objectContaining({ device_type: expect.any(String) }),
+    );
+
+    expect(screen.getByText("Procesando tu pago...")).toBeInTheDocument();
+    expect(consultarEstadoMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(consultarEstadoMock).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(3500);
+
+    expect(screen.getByText("Pago realizado con éxito")).toBeInTheDocument();
+    expect(onPagoCompletado).toHaveBeenCalledWith("sol-1", oferta);
+  });
+
+  it("flujo de rechazo: el polling resuelve 'rechazado' y muestra el paso de error con reintentar", async () => {
+    crearIntentoMock.mockResolvedValue("pago-2");
+    ejecutarMock.mockResolvedValue(undefined);
+    consultarEstadoMock.mockResolvedValueOnce("pendiente").mockResolvedValueOnce("rechazado");
+
+    render(
+      <PagoFlowDialog
+        solicitud={solicitud}
+        oferta={oferta}
+        open
+        onOpenChange={() => {}}
+        onPagoCompletado={() => {}}
+      />,
+    );
+
+    llenarTarjeta();
+    fireEvent.click(screen.getByRole("button", { name: /Pagar y asegurar servicio/i }));
+    await flushPromises();
+
+    await vi.advanceTimersByTimeAsync(3500);
+
+    expect(screen.getByText("No pudimos procesar tu pago")).toBeInTheDocument();
+
+    const reintentar = screen.getByRole("button", { name: /Reintentar/i });
+    fireEvent.click(reintentar);
+
+    // Vuelve al formulario sin perder los datos ya ingresados.
+    expect(screen.getByLabelText("Número de tarjeta")).toHaveValue("4242 4242 4242 4242");
+  });
+
+  it("muestra un toast y vuelve al formulario si falla la creación del intento (error de red)", async () => {
+    crearIntentoMock.mockRejectedValue(new FakeApiError("Oferta no disponible", 409));
+
+    render(
+      <PagoFlowDialog
+        solicitud={solicitud}
+        oferta={oferta}
+        open
+        onOpenChange={() => {}}
+        onPagoCompletado={() => {}}
+      />,
+    );
+
+    llenarTarjeta();
+    fireEvent.click(screen.getByRole("button", { name: /Pagar y asegurar servicio/i }));
+    await flushPromises();
+
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Error al procesar el pago",
+        description: "Oferta no disponible",
+        variant: "destructive",
+      }),
+    );
+    expect(ejecutarMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Pagar y asegurar servicio/i })).toBeInTheDocument();
+  });
+});

@@ -10,6 +10,7 @@ import { Solicitud } from './solicitud.entity';
 import { OfertasService } from '../ofertas/ofertas.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { UsersService } from '../users/users.service';
+import { PagosService } from '../pagos/pagos.service';
 import { UpdateEstadoDto } from './dto/update-estado.dto';
 import { SolicitarCorreccionDto } from './dto/solicitar-correccion.dto';
 import { AbrirDisputaDto } from './dto/abrir-disputa.dto';
@@ -24,6 +25,11 @@ describe('SolicitudesService', () => {
     eliminarPorSolicitud: jest.Mock;
   };
   let usersService: { findByUsername: jest.Mock };
+  let pagosService: {
+    findBySolicitud: jest.Mock;
+    reembolsar: jest.Mock;
+    marcarEstado: jest.Mock;
+  };
 
   beforeEach(async () => {
     repo = {
@@ -38,6 +44,11 @@ describe('SolicitudesService', () => {
       eliminarPorSolicitud: jest.fn().mockResolvedValue(undefined),
     };
     usersService = { findByUsername: jest.fn().mockResolvedValue(null) };
+    pagosService = {
+      findBySolicitud: jest.fn().mockResolvedValue(null),
+      reembolsar: jest.fn().mockResolvedValue(undefined),
+      marcarEstado: jest.fn().mockResolvedValue(undefined),
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -46,6 +57,7 @@ describe('SolicitudesService', () => {
         { provide: OfertasService, useValue: ofertasService },
         { provide: NotificacionesService, useValue: notificacionesService },
         { provide: UsersService, useValue: usersService },
+        { provide: PagosService, useValue: pagosService },
       ],
     }).compile();
 
@@ -128,6 +140,43 @@ describe('SolicitudesService', () => {
 
       expect(resultado.estado).toBe('finalizado');
       expect(notificacionesService.crear).not.toHaveBeenCalled();
+    });
+
+    it('al finalizar normalmente (sin disputa) libera el pago retenido de la solicitud, sin llamar a Bold', async () => {
+      repo.findOne.mockResolvedValue({
+        id,
+        clienteUsername: 'cliente1',
+        estado: 'revision',
+        trabajadorAsignado: 'trabajador1',
+      });
+      pagosService.findBySolicitud.mockResolvedValue({
+        id: 'pago-1',
+        solicitudId: id,
+        boldReferenceId: 'ref-1',
+      });
+      const dto: UpdateEstadoDto = { estado: 'finalizado' };
+
+      await service.actualizarEstado(id, dto);
+
+      expect(pagosService.findBySolicitud).toHaveBeenCalledWith(id);
+      expect(pagosService.marcarEstado).toHaveBeenCalledWith('pago-1', 'liberado');
+      expect(pagosService.reembolsar).not.toHaveBeenCalled();
+    });
+
+    it('al finalizar normalmente no falla si no hay ningún pago asociado a la solicitud', async () => {
+      repo.findOne.mockResolvedValue({
+        id,
+        clienteUsername: 'cliente1',
+        estado: 'revision',
+        trabajadorAsignado: 'trabajador1',
+      });
+      pagosService.findBySolicitud.mockResolvedValue(null);
+      const dto: UpdateEstadoDto = { estado: 'finalizado' };
+
+      await expect(service.actualizarEstado(id, dto)).resolves.toMatchObject({
+        estado: 'finalizado',
+      });
+      expect(pagosService.marcarEstado).not.toHaveBeenCalled();
     });
 
     it('no propaga el error si la notificación falla (resiliencia)', async () => {
@@ -680,6 +729,67 @@ describe('SolicitudesService', () => {
       await expect(service.resolverDisputa(id, 'trabajador')).rejects.toBeInstanceOf(
         ConflictException,
       );
+    });
+
+    describe('resolución de pago real contra Bold', () => {
+      beforeEach(() => {
+        repo.findOne.mockResolvedValue({
+          id,
+          clienteUsername: 'cliente1',
+          trabajadorAsignado: 'trabajador1',
+          estado: 'disputa',
+        });
+        pagosService.findBySolicitud.mockResolvedValue({
+          id: 'pago-1',
+          solicitudId: id,
+          boldReferenceId: 'ref-1',
+        });
+      });
+
+      it('reanudar no toca el pago en absoluto', async () => {
+        await service.resolverDisputa(id, 'reanudar');
+
+        expect(pagosService.findBySolicitud).not.toHaveBeenCalled();
+        expect(pagosService.reembolsar).not.toHaveBeenCalled();
+        expect(pagosService.marcarEstado).not.toHaveBeenCalled();
+      });
+
+      it('cliente dispara un reembolso real vía pagosService.reembolsar y no usa marcarEstado', async () => {
+        await service.resolverDisputa(id, 'cliente');
+
+        expect(pagosService.findBySolicitud).toHaveBeenCalledWith(id);
+        expect(pagosService.reembolsar).toHaveBeenCalledWith(
+          'pago-1',
+          expect.any(String),
+        );
+        expect(pagosService.marcarEstado).not.toHaveBeenCalled();
+      });
+
+      it('trabajador marca el pago como liberado sin llamar a reembolsar', async () => {
+        await service.resolverDisputa(id, 'trabajador');
+
+        expect(pagosService.marcarEstado).toHaveBeenCalledWith('pago-1', 'liberado');
+        expect(pagosService.reembolsar).not.toHaveBeenCalled();
+      });
+
+      it('mitad marca pendiente_reconciliacion_manual sin llamar a reembolsar (Bold no reembolsa parcial)', async () => {
+        await service.resolverDisputa(id, 'mitad');
+
+        expect(pagosService.marcarEstado).toHaveBeenCalledWith(
+          'pago-1',
+          'pendiente_reconciliacion_manual',
+        );
+        expect(pagosService.reembolsar).not.toHaveBeenCalled();
+      });
+
+      it('no falla la resolución de disputa si no hay ningún pago asociado a la solicitud', async () => {
+        pagosService.findBySolicitud.mockResolvedValue(null);
+
+        await expect(service.resolverDisputa(id, 'cliente')).resolves.toMatchObject({
+          estado: 'finalizado',
+        });
+        expect(pagosService.reembolsar).not.toHaveBeenCalled();
+      });
     });
   });
 

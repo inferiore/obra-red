@@ -104,11 +104,36 @@ jobs:
           HOST: ${{ secrets.DEPLOY_HOST }}
           USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          BOLD_IDENTITY_KEY: ${{ secrets.BOLD_IDENTITY_KEY }}
+          BOLD_SECRET_KEY: ${{ secrets.BOLD_SECRET_KEY }}
         run: |
           mkdir -p ~/.ssh
           echo "$SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          # Sincroniza BOLD_IDENTITY_KEY/BOLD_SECRET_KEY (secrets de GitHub) hacia
+          # server/.env.production en el servidor, sin pisar el resto del archivo.
+          # Si algún secret todavía no existe en GitHub (valor vacío), esa línea se
+          # deja intacta en el servidor en vez de vaciarla — nunca borra un valor ya
+          # puesto a mano. El heredoc sin comillas se expande acá, en el runner
+          # efímero, antes de viajar por SSH; "\$VAR" queda literal para el bash remoto.
+          ssh -i ~/.ssh/deploy_key "$USER@$HOST" bash -s <<EOF
+          set -e
+          ENV_FILE="$DEPLOY_PATH/server/.env.production"
+          touch "\$ENV_FILE"
+          NEW_IDENTITY="$BOLD_IDENTITY_KEY"
+          NEW_SECRET="$BOLD_SECRET_KEY"
+          if [ -n "\$NEW_IDENTITY" ]; then
+            grep -v '^BOLD_IDENTITY_KEY=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
+            mv "\$ENV_FILE.tmp" "\$ENV_FILE"
+            echo "BOLD_IDENTITY_KEY=\$NEW_IDENTITY" >> "\$ENV_FILE"
+          fi
+          if [ -n "\$NEW_SECRET" ]; then
+            grep -v '^BOLD_SECRET_KEY=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
+            mv "\$ENV_FILE.tmp" "\$ENV_FILE"
+            echo "BOLD_SECRET_KEY=\$NEW_SECRET" >> "\$ENV_FILE"
+          fi
+          EOF
           # El servidor solo baja las imágenes ya compiladas, nunca las arma.
           # Para que "docker compose pull" funcione, las imágenes en GHCR
           # deben estar en público (Packages → paquete → Change visibility)

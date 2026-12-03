@@ -13,7 +13,6 @@ interface OfertasState {
     fechaInicio: string;
     tiempoEstimadoDias?: number;
   }) => Promise<void>;
-  aceptar: (ofertaId: string, solicitudId: string) => Promise<void>;
 }
 
 const authToken = () => useAuthStore.getState().token;
@@ -32,10 +31,5 @@ export const useOfertasStore = create<OfertasState>()((set, get) => ({
   crear: async (data) => {
     await apiFetch("/ofertas", { method: "POST", body: data, token: authToken() });
     await get().fetchBySolicitud(data.solicitudId);
-  },
-
-  aceptar: async (ofertaId, solicitudId) => {
-    await apiFetch(`/ofertas/${ofertaId}/aceptar`, { method: "PATCH", token: authToken() });
-    await get().fetchBySolicitud(solicitudId);
   },
 }));

@@ -6,6 +6,7 @@ import { SolicitudesController } from './solicitudes.controller';
 import { OfertasModule } from '../ofertas/ofertas.module';
 import { NotificacionesModule } from '../notificaciones/notificaciones.module';
 import { UsersModule } from '../users/users.module';
+import { PagosModule } from '../pagos/pagos.module';
 
 @Module({
   imports: [
@@ -13,6 +14,7 @@ import { UsersModule } from '../users/users.module';
     OfertasModule,
     NotificacionesModule,
     UsersModule,
+    PagosModule,
   ],
   controllers: [SolicitudesController],
   providers: [SolicitudesService],

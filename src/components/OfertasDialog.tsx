@@ -146,7 +146,6 @@ const OfertaCard = ({
 export const OfertasDialog = ({ solicitud, open, onOpenChange, onAceptar }: Props) => {
   const { toast } = useToast();
   const fetchBySolicitud = useOfertasStore((s) => s.fetchBySolicitud);
-  const aceptarOferta = useOfertasStore((s) => s.aceptar);
   const ofertasBySolicitud = useOfertasStore((s) => s.bySolicitud);
   const [ofertaPendiente, setOfertaPendiente] = useState<Oferta | null>(null);
   const [ofertaPago, setOfertaPago] = useState<Oferta | null>(null);
@@ -176,7 +175,13 @@ export const OfertasDialog = ({ solicitud, open, onOpenChange, onAceptar }: Prop
   };
 
   const handlePagoCompletado = async (solicitudId: string, oferta: Oferta) => {
-    await aceptarOferta(oferta.id, solicitudId);
+    // La aceptación real (oferta -> aceptada, hermanas -> rechazada,
+    // solicitud -> ejecucion) ya la hizo el backend vía el webhook de Bold
+    // antes de que PagoFlowDialog llegara a step "exito" — aquí solo
+    // refrescamos el cache local de ofertas (que quedó desactualizado,
+    // ya que el cambio de estado ocurrió por fuera de este cliente) y
+    // avisamos al resto de la UI.
+    await fetchBySolicitud(solicitudId);
     toast({
       title: "Pago asegurado en escrow",
       description: `Aceptaste a ${oferta.nombre} por ${formatCOP(oferta.precio)}. El trabajo está en ejecución.`,

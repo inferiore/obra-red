@@ -31,12 +31,14 @@ export interface OfertaEnriquecida {
   createdAt: Date;
 }
 
-const DIAS_VIGENCIA_OFERTA = 3;
+export const DIAS_VIGENCIA_OFERTA = 3;
 
 const fotoUrlFor = (nombre: string) =>
   `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(nombre)}`;
 
-const estaExpirada = (createdAt: Date): boolean => {
+// Exportada para que PagosService valide la misma regla de vigencia antes de
+// crear un intento de pago sobre una oferta (única fuente de verdad).
+export const estaExpirada = (createdAt: Date): boolean => {
   const vencimiento = new Date(createdAt);
   vencimiento.setDate(vencimiento.getDate() + DIAS_VIGENCIA_OFERTA);
   return vencimiento.getTime() < Date.now();

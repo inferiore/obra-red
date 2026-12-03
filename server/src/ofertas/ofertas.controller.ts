@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { JwtPayload } from '../auth/jwt-payload.interface';
 import { OfertasService } from './ofertas.service';
@@ -19,8 +19,9 @@ export class OfertasController {
     return this.ofertasService.crear(dto, req.user.username);
   }
 
-  @Patch(':id/aceptar')
-  aceptar(@Param('id') id: string) {
-    return this.ofertasService.aceptar(id);
-  }
+  // No existe ningún endpoint HTTP público para aceptar una oferta — eso
+  // dejaría el pago bypaseable con un solo request. La única forma de que
+  // una oferta se acepte es vía el webhook de pago confirmado
+  // (PagosService.procesarWebhook llama a OfertasService.aceptar
+  // directamente, sin pasar por HTTP).
 }

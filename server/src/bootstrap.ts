@@ -1,5 +1,5 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
-import { json, static as serveStatic, urlencoded } from 'express';
+import { json, static as serveStatic, urlencoded, Request } from 'express';
 
 // Histórico: este límite se subió a 50mb cuando fotos/evidencias se mandaban
 // como base64 directo en el body JSON. Ese patrón se eliminó por completo
@@ -10,7 +10,17 @@ import { json, static as serveStatic, urlencoded } from 'express';
 export const BODY_SIZE_LIMIT = '50mb';
 
 export function configureApp(app: INestApplication): void {
-  app.use(json({ limit: BODY_SIZE_LIMIT }));
+  app.use(
+    json({
+      limit: BODY_SIZE_LIMIT,
+      // Captura el body crudo antes de que el parser JSON lo consuma — lo
+      // necesita el webhook de Bold (POST /pagos/webhook) para verificar la
+      // firma HMAC, que se calcula sobre el buffer exacto que Bold envió.
+      verify: (req: Request, _res, buf) => {
+        req.rawBody = buf;
+      },
+    }),
+  );
   app.use(urlencoded({ extended: true, limit: BODY_SIZE_LIMIT }));
   app.use('/uploads', serveStatic('./uploads'));
   app.enableCors();
