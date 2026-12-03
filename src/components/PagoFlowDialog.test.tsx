@@ -26,7 +26,7 @@ vi.mock("@/hooks/use-toast", () => ({
 vi.mock("@/lib/apiClient", () => ({
   ApiError: class ApiError extends Error {
     status: number;
-    constructor(message: string, status = 400) {
+    constructor(status = 400, message: string) {
       super(message);
       this.status = status;
     }
@@ -219,7 +219,7 @@ describe("PagoFlowDialog", () => {
   });
 
   it("muestra un toast y vuelve al formulario si falla la creación del intento (error de red)", async () => {
-    crearIntentoMock.mockRejectedValue(new FakeApiError("Oferta no disponible", 409));
+    crearIntentoMock.mockRejectedValue(new FakeApiError(409, "Oferta no disponible"));
 
     render(
       <PagoFlowDialog
