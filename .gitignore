@@ -16,6 +16,10 @@ dist-ssr
 # Proyecto ajeno (Laravel) que quedó suelto en la raíz, no forma parte de ObraRed
 /library/
 
+# Webroot de certbot para el challenge HTTP-01 del certificado de IP (runtime
+# en el servidor de producción, no se versiona).
+certbot-webroot/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

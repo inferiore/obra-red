@@ -13,5 +13,9 @@ RUN npm run build
 
 FROM nginx:1.27-alpine AS runner
 COPY --from=builder /app/dist /usr/share/nginx/html
+# nginx.conf horneado acá es solo el default para correr la imagen suelta
+# (ej. local); en producción docker-compose.yml monta el nginx.conf del repo
+# directo, para poder agregar el bloque HTTPS sin reconstruir la imagen.
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 EXPOSE 80
+EXPOSE 443

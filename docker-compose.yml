@@ -20,6 +20,15 @@ services:
       - backend
     ports:
       - "80:80"
+      - "443:443"
+    volumes:
+      # El sitio corre por IP (sin dominio) con certificados de Let's Encrypt
+      # de corta duración (~6 días) renovados por certbot en el host — montar
+      # el nginx.conf del repo directo (en vez de hornearlo en la imagen)
+      # permite agregar/actualizar el bloque HTTPS sin reconstruir la imagen.
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certbot-webroot:/var/www/certbot:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
 
 volumes:
   sqlite-data:
