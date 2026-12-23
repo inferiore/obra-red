@@ -1,6 +1,6 @@
 # Spec: Eliminar por completo el flujo "Tomar trabajo"
 
-**Status:** approved
+**Status:** implemented
 **Date:** 2026-12-22
 **Area:** both
 **Priority:** high. This closes an open security hole in `PATCH /solicitudes/:id/estado` (see

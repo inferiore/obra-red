@@ -1,6 +1,7 @@
 import {
   Column,
   CreateDateColumn,
+  DeleteDateColumn,
   Entity,
   PrimaryGeneratedColumn,
 } from 'typeorm';
@@ -72,4 +73,9 @@ export class Solicitud {
 
   @CreateDateColumn()
   createdAt: Date;
+
+  // Soft delete: TypeORM excluye automáticamente las filas con deletedAt en
+  // todos los find*/QueryBuilder. Nunca es no-nulo en una respuesta de la API.
+  @DeleteDateColumn({ nullable: true })
+  deletedAt?: Date | null;
 }

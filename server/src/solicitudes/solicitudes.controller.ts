@@ -15,7 +15,6 @@ import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { SolicitudesService } from './solicitudes.service';
 import { CreateSolicitudDto } from './dto/create-solicitud.dto';
-import { UpdateEstadoDto } from './dto/update-estado.dto';
 import { UpdateSolicitudDto } from './dto/update-solicitud.dto';
 import { SubirEvidenciasDto } from './dto/subir-evidencias.dto';
 import { SolicitarCorreccionDto } from './dto/solicitar-correccion.dto';
@@ -53,9 +52,18 @@ export class SolicitudesController {
     });
   }
 
-  @Patch(':id/estado')
-  actualizarEstado(@Param('id') id: string, @Body() dto: UpdateEstadoDto) {
-    return this.solicitudesService.actualizarEstado(id, dto);
+  @Patch(':id/publicar')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('cliente')
+  publicar(@Param('id') id: string, @Req() req: { user: JwtPayload }) {
+    return this.solicitudesService.publicar(id, req.user.username);
+  }
+
+  @Patch(':id/aprobar')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('cliente')
+  aprobar(@Param('id') id: string, @Req() req: { user: JwtPayload }) {
+    return this.solicitudesService.aprobar(id, req.user.username);
   }
 
   @Patch(':id/')

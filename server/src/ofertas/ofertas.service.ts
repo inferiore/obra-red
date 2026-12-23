@@ -82,6 +82,9 @@ export class OfertasService {
   }
 
   async findBySolicitud(solicitudId: string): Promise<OfertaEnriquecida[]> {
+    // findOne excluye solicitudes soft-deleted: para ellas no hay ofertas visibles.
+    const solicitud = await this.solicitudesRepo.findOne({ where: { id: solicitudId } });
+    if (!solicitud) return [];
     const ofertas = await this.ofertasRepo.find({
       where: { solicitudId },
       order: { createdAt: 'ASC' },

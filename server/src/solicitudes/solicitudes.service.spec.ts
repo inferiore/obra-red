@@ -11,7 +11,6 @@ import { OfertasService } from '../ofertas/ofertas.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { UsersService } from '../users/users.service';
 import { PagosService } from '../pagos/pagos.service';
-import { UpdateEstadoDto } from './dto/update-estado.dto';
 import { SolicitarCorreccionDto } from './dto/solicitar-correccion.dto';
 import { AbrirDisputaDto } from './dto/abrir-disputa.dto';
 
@@ -64,57 +63,55 @@ describe('SolicitudesService', () => {
     service = module.get<SolicitudesService>(SolicitudesService);
   });
 
-  describe('actualizarEstado', () => {
+  describe('publicar', () => {
     const id = 'solicitud-1';
 
-    it('notifica al cliente cuando el estado pasa a ejecucion', async () => {
-      repo.findOne.mockResolvedValue({
-        id,
-        clienteUsername: 'cliente1',
-        estado: 'publicado',
-      });
-      const dto: UpdateEstadoDto = { estado: 'ejecucion', trabajadorUsername: 'trabajador1' };
+    it('pasa de borrador a publicado para el cliente dueño', async () => {
+      repo.findOne.mockResolvedValue({ id, clienteUsername: 'cliente1', estado: 'borrador' });
 
-      const resultado = await service.actualizarEstado(id, dto);
+      const resultado = await service.publicar(id, 'cliente1');
 
-      expect(resultado.estado).toBe('ejecucion');
-      expect(resultado.trabajadorAsignado).toBe('trabajador1');
-      expect(resultado.codigoVerificacion).toMatch(/^\d{4}$/);
-      expect(notificacionesService.crear).toHaveBeenCalledWith(
-        'cliente1',
-        'solicitud_en_ejecucion',
-        expect.any(String),
-        id,
-        'solicitud',
-        id,
-      );
+      expect(resultado.estado).toBe('publicado');
+      expect(repo.save).toHaveBeenCalledTimes(1);
     });
 
-    it('no regenera el código de verificación si la solicitud ya tenía uno', async () => {
-      repo.findOne.mockResolvedValue({
-        id,
-        clienteUsername: 'cliente1',
-        estado: 'disputa',
-        trabajadorAsignado: 'trabajador1',
-        codigoVerificacion: '1234',
-      });
-      const dto: UpdateEstadoDto = { estado: 'ejecucion' };
+    it('lanza ForbiddenException si no es el dueño, sin guardar', async () => {
+      repo.findOne.mockResolvedValue({ id, clienteUsername: 'cliente1', estado: 'borrador' });
 
-      const resultado = await service.actualizarEstado(id, dto);
-
-      expect(resultado.codigoVerificacion).toBe('1234');
+      await expect(service.publicar(id, 'otro')).rejects.toThrow(ForbiddenException);
+      expect(repo.save).not.toHaveBeenCalled();
     });
 
-    it('notifica al trabajador asignado cuando el estado pasa a finalizado', async () => {
-      repo.findOne.mockResolvedValue({
-        id,
-        clienteUsername: 'cliente1',
-        estado: 'revision',
-        trabajadorAsignado: 'trabajador1',
-      });
-      const dto: UpdateEstadoDto = { estado: 'finalizado' };
+    it.each(['publicado', 'ejecucion', 'revision', 'finalizado'])(
+      'lanza ConflictException sin efectos si el estado es %s',
+      async (estado) => {
+        repo.findOne.mockResolvedValue({ id, clienteUsername: 'cliente1', estado });
 
-      const resultado = await service.actualizarEstado(id, dto);
+        await expect(service.publicar(id, 'cliente1')).rejects.toThrow(ConflictException);
+        expect(repo.save).not.toHaveBeenCalled();
+      },
+    );
+
+    it('lanza NotFoundException si la solicitud no existe', async () => {
+      repo.findOne.mockResolvedValue(null);
+
+      await expect(service.publicar(id, 'cliente1')).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('aprobar', () => {
+    const id = 'solicitud-1';
+    const enRevision = () => ({
+      id,
+      clienteUsername: 'cliente1',
+      estado: 'revision',
+      trabajadorAsignado: 'trabajador1',
+    });
+
+    it('pasa de revision a finalizado y notifica al trabajador', async () => {
+      repo.findOne.mockResolvedValue(enRevision());
+
+      const resultado = await service.aprobar(id, 'cliente1');
 
       expect(resultado.estado).toBe('finalizado');
       expect(notificacionesService.crear).toHaveBeenCalledWith(
@@ -127,71 +124,66 @@ describe('SolicitudesService', () => {
       );
     });
 
-    it('no notifica ni lanza si pasa a finalizado sin trabajadorAsignado', async () => {
-      repo.findOne.mockResolvedValue({
-        id,
-        clienteUsername: 'cliente1',
-        estado: 'revision',
-        trabajadorAsignado: undefined,
-      });
-      const dto: UpdateEstadoDto = { estado: 'finalizado' };
+    it('no notifica ni lanza si no hay trabajadorAsignado', async () => {
+      repo.findOne.mockResolvedValue({ ...enRevision(), trabajadorAsignado: undefined });
 
-      const resultado = await service.actualizarEstado(id, dto);
+      const resultado = await service.aprobar(id, 'cliente1');
 
       expect(resultado.estado).toBe('finalizado');
       expect(notificacionesService.crear).not.toHaveBeenCalled();
     });
 
-    it('al finalizar normalmente (sin disputa) libera el pago retenido de la solicitud, sin llamar a Bold', async () => {
-      repo.findOne.mockResolvedValue({
-        id,
-        clienteUsername: 'cliente1',
-        estado: 'revision',
-        trabajadorAsignado: 'trabajador1',
-      });
-      pagosService.findBySolicitud.mockResolvedValue({
-        id: 'pago-1',
-        solicitudId: id,
-        boldReferenceId: 'ref-1',
-      });
-      const dto: UpdateEstadoDto = { estado: 'finalizado' };
+    it('libera el pago retenido, sin llamar a Bold', async () => {
+      repo.findOne.mockResolvedValue(enRevision());
+      pagosService.findBySolicitud.mockResolvedValue({ id: 'pago-1', solicitudId: id });
 
-      await service.actualizarEstado(id, dto);
+      await service.aprobar(id, 'cliente1');
 
       expect(pagosService.findBySolicitud).toHaveBeenCalledWith(id);
       expect(pagosService.marcarEstado).toHaveBeenCalledWith('pago-1', 'liberado');
       expect(pagosService.reembolsar).not.toHaveBeenCalled();
     });
 
-    it('al finalizar normalmente no falla si no hay ningún pago asociado a la solicitud', async () => {
-      repo.findOne.mockResolvedValue({
-        id,
-        clienteUsername: 'cliente1',
-        estado: 'revision',
-        trabajadorAsignado: 'trabajador1',
-      });
+    it('no falla si no hay ningún pago asociado', async () => {
+      repo.findOne.mockResolvedValue(enRevision());
       pagosService.findBySolicitud.mockResolvedValue(null);
-      const dto: UpdateEstadoDto = { estado: 'finalizado' };
 
-      await expect(service.actualizarEstado(id, dto)).resolves.toMatchObject({
+      await expect(service.aprobar(id, 'cliente1')).resolves.toMatchObject({
         estado: 'finalizado',
       });
       expect(pagosService.marcarEstado).not.toHaveBeenCalled();
     });
 
-    it('no propaga el error si la notificación falla (resiliencia)', async () => {
-      repo.findOne.mockResolvedValue({
-        id,
-        clienteUsername: 'cliente1',
-        estado: 'publicado',
-      });
+    it('no propaga el error si la notificación falla', async () => {
+      repo.findOne.mockResolvedValue(enRevision());
       notificacionesService.crear.mockRejectedValue(new Error('boom'));
-      const dto: UpdateEstadoDto = { estado: 'ejecucion', trabajadorUsername: 'trabajador1' };
 
-      await expect(service.actualizarEstado(id, dto)).resolves.toMatchObject({
-        estado: 'ejecucion',
+      await expect(service.aprobar(id, 'cliente1')).resolves.toMatchObject({
+        estado: 'finalizado',
       });
     });
+
+    it('lanza ForbiddenException si no es el dueño, sin efectos', async () => {
+      repo.findOne.mockResolvedValue(enRevision());
+
+      await expect(service.aprobar(id, 'trabajador1')).rejects.toThrow(ForbiddenException);
+      expect(repo.save).not.toHaveBeenCalled();
+      expect(pagosService.marcarEstado).not.toHaveBeenCalled();
+      expect(notificacionesService.crear).not.toHaveBeenCalled();
+    });
+
+    it.each(['borrador', 'publicado', 'ejecucion', 'corrigiendo', 'disputa', 'finalizado'])(
+      'lanza ConflictException sin efectos si el estado es %s',
+      async (estado) => {
+        repo.findOne.mockResolvedValue({ ...enRevision(), estado });
+
+        await expect(service.aprobar(id, 'cliente1')).rejects.toThrow(ConflictException);
+        expect(repo.save).not.toHaveBeenCalled();
+        expect(pagosService.findBySolicitud).not.toHaveBeenCalled();
+        expect(pagosService.marcarEstado).not.toHaveBeenCalled();
+        expect(notificacionesService.crear).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('obtenerCodigoVerificacion', () => {

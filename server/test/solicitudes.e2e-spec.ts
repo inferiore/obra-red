@@ -4,6 +4,8 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { OfertasService } from '../src/ofertas/ofertas.service';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { Solicitud } from '../src/solicitudes/solicitud.entity';
 
 const makeBase64Photo = (sizeBytes: number) => `data:image/png;base64,${'A'.repeat(sizeBytes)}`;
 
@@ -190,5 +192,136 @@ describe('PATCH /solicitudes/:id/resolver-disputa (e2e)', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.estado).toBe('ejecucion');
+  });
+});
+
+describe('Transiciones de estado restringidas (e2e)', () => {
+  let app: INestApplication;
+  let clienteToken: string;
+  let trabajadorToken: string;
+  let otroClienteToken: string;
+
+  const registrar = async (prefijo: string, role: string) => {
+    const res = await request(app.getHttpServer())
+      .post('/auth/register')
+      .send({
+        username: `e2e_${prefijo}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`,
+        password: 'password123',
+        name: `E2E ${prefijo}`,
+        role,
+      });
+    return res.body.token as string;
+  };
+
+  const crearSolicitud = async (estado: 'borrador' | 'publicado') => {
+    const res = await request(app.getHttpServer())
+      .post('/solicitudes')
+      .set('Authorization', `Bearer ${clienteToken}`)
+      .send({
+        tipo: 'plomeria',
+        descripcion: 'Solicitud para probar transiciones de estado.',
+        presupuesto: 250000,
+        ubicacion: 'Manga, Cartagena',
+        estado,
+      });
+    return res.body.id as string;
+  };
+
+  beforeAll(async () => {
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    app = moduleFixture.createNestApplication();
+    configureApp(app);
+    await app.init();
+
+    clienteToken = await registrar('cliente_est', 'cliente');
+    otroClienteToken = await registrar('cliente_otro', 'cliente');
+    trabajadorToken = await registrar('trabajador_est', 'trabajador');
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('la ruta vieja PATCH /solicitudes/:id/estado ya no existe (404)', async () => {
+    const id = await crearSolicitud('publicado');
+
+    const res = await request(app.getHttpServer())
+      .patch(`/solicitudes/${id}/estado`)
+      .set('Authorization', `Bearer ${trabajadorToken}`)
+      .send({ estado: 'ejecucion', trabajadorUsername: 'cualquiera' });
+
+    expect(res.status).toBe(404);
+    const detalle = await request(app.getHttpServer())
+      .get(`/solicitudes/${id}`)
+      .set('Authorization', `Bearer ${trabajadorToken}`);
+    expect(detalle.body.estado).toBe('publicado');
+    expect(detalle.body.trabajadorAsignado ?? null).toBeNull();
+  });
+
+  it.each(['publicar', 'aprobar'])('un trabajador recibe 403 en /%s', async (accion) => {
+    const id = await crearSolicitud('borrador');
+
+    const res = await request(app.getHttpServer())
+      .patch(`/solicitudes/${id}/${accion}`)
+      .set('Authorization', `Bearer ${trabajadorToken}`);
+
+    expect(res.status).toBe(403);
+  });
+
+  it('el cliente dueño publica un borrador', async () => {
+    const id = await crearSolicitud('borrador');
+
+    const res = await request(app.getHttpServer())
+      .patch(`/solicitudes/${id}/publicar`)
+      .set('Authorization', `Bearer ${clienteToken}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.estado).toBe('publicado');
+  });
+
+  it('otro cliente (no dueño) recibe 403 al publicar', async () => {
+    const id = await crearSolicitud('borrador');
+
+    const res = await request(app.getHttpServer())
+      .patch(`/solicitudes/${id}/publicar`)
+      .set('Authorization', `Bearer ${otroClienteToken}`);
+
+    expect(res.status).toBe(403);
+  });
+
+  it('publicar una solicitud ya publicada devuelve 409; aprobar fuera de revisión devuelve 409', async () => {
+    const id = await crearSolicitud('publicado');
+
+    const publicar = await request(app.getHttpServer())
+      .patch(`/solicitudes/${id}/publicar`)
+      .set('Authorization', `Bearer ${clienteToken}`);
+    const aprobar = await request(app.getHttpServer())
+      .patch(`/solicitudes/${id}/aprobar`)
+      .set('Authorization', `Bearer ${clienteToken}`);
+
+    expect(publicar.status).toBe(409);
+    expect(aprobar.status).toBe(409);
+  });
+
+  it('una solicitud soft-deleted desaparece de GET /solicitudes y da 404 en GET /solicitudes/:id', async () => {
+    const id = await crearSolicitud('publicado');
+    await app.get(getRepositoryToken(Solicitud)).softDelete(id);
+
+    const lista = await request(app.getHttpServer())
+      .get('/solicitudes')
+      .set('Authorization', `Bearer ${clienteToken}`);
+    const detalle = await request(app.getHttpServer())
+      .get(`/solicitudes/${id}`)
+      .set('Authorization', `Bearer ${clienteToken}`);
+    const ofertas = await request(app.getHttpServer())
+      .get(`/ofertas?solicitudId=${id}`)
+      .set('Authorization', `Bearer ${clienteToken}`);
+
+    expect(lista.status).toBe(200);
+    expect(lista.body.find((s: { id: string }) => s.id === id)).toBeUndefined();
+    expect(detalle.status).toBe(404);
+    expect(ofertas.body).toEqual([]);
   });
 });

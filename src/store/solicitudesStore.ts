@@ -34,11 +34,8 @@ interface SolicitudesState {
       estado?: SolicitudEstado;
     }
   ) => Promise<Solicitud | null>;
-  actualizarEstado: (
-    id: string,
-    estado: SolicitudEstado,
-    trabajadorUsername?: string
-  ) => Promise<void>;
+  publicar: (id: string) => Promise<void>;
+  aprobar: (id: string) => Promise<void>;
   eliminar: (id: string) => Promise<void>;
   actualizar?: (
     data: Omit<
@@ -114,16 +111,23 @@ export const useSolicitudesStore = create<SolicitudesState>()((set, get) => ({
     return nueva;
   },
 
-  actualizarEstado: async (id, estado, trabajadorUsername) => {
-    const actualizada = await apiFetch<Solicitud>(`/solicitudes/${id}/estado`, {
+  publicar: async (id) => {
+    const actualizada = await apiFetch<Solicitud>(`/solicitudes/${id}/publicar`, {
       method: "PATCH",
-      body: { estado, trabajadorUsername },
       token: authToken(),
     });
     set((state) => ({
-      solicitudes: state.solicitudes.map((s) =>
-        s.id === id ? actualizada : s
-      ),
+      solicitudes: state.solicitudes.map((s) => (s.id === id ? actualizada : s)),
+    }));
+  },
+
+  aprobar: async (id) => {
+    const actualizada = await apiFetch<Solicitud>(`/solicitudes/${id}/aprobar`, {
+      method: "PATCH",
+      token: authToken(),
+    });
+    set((state) => ({
+      solicitudes: state.solicitudes.map((s) => (s.id === id ? actualizada : s)),
     }));
   },
 

@@ -213,7 +213,8 @@ const Dashboard = () => {
   const solicitudes = useSolicitudesStore((s) => s.solicitudes);
   const fetchAllSolicitudes = useSolicitudesStore((s) => s.fetchAll);
   const porUsuario = useSolicitudesStore((s) => s.porUsuario);
-  const actualizarEstado = useSolicitudesStore((s) => s.actualizarEstado);
+  const publicar = useSolicitudesStore((s) => s.publicar);
+  const aprobar = useSolicitudesStore((s) => s.aprobar);
   const eliminarSolicitud = useSolicitudesStore((s) => s.eliminar);
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -266,7 +267,7 @@ const Dashboard = () => {
   };
 
   const finalizar = async (s: Solicitud) => {
-    await actualizarEstado(s.id, "finalizado");
+    await aprobar(s.id);
     toast({
       title: "Pago liberado al trabajador",
       description: "El trabajo se marcó como completado. Califica el servicio.",
@@ -416,7 +417,7 @@ const Dashboard = () => {
               {isCliente
                 ? "Publica trabajos y recibe ofertas de profesionales verificados."
                 : isTrabajador
-                ? "Encuentra y acepta trabajos publicados por clientes."
+                ? "Encuentra trabajos publicados por clientes y envía tu oferta."
                 : "Vista global de todas las solicitudes en la plataforma."}
             </p>
           </div>
@@ -576,7 +577,7 @@ const Dashboard = () => {
                 action = {
                   label: "Publicar ahora",
                   onClick: () => {
-                    actualizarEstado(s.id, "publicado");
+                    publicar(s.id);
                     toast({ title: "Solicitud publicada" });
                   },
                   icon: <Send size={14} />,

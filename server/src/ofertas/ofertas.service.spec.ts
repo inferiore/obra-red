@@ -347,6 +347,19 @@ describe('OfertasService', () => {
   });
 
   describe('findBySolicitud', () => {
+    beforeEach(() => {
+      solicitudesRepo.findOne.mockResolvedValue({ id: 'solicitud-1', estado: 'publicado' });
+    });
+
+    it('devuelve [] si la solicitud no existe o está soft-deleted', async () => {
+      solicitudesRepo.findOne.mockResolvedValue(null);
+
+      const resultado = await service.findBySolicitud('solicitud-borrada');
+
+      expect(resultado).toEqual([]);
+      expect(ofertasRepo.find).not.toHaveBeenCalled();
+    });
+
     const diasAtras = (dias: number) => {
       const fecha = new Date();
       fecha.setDate(fecha.getDate() - dias);

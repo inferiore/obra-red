@@ -9,7 +9,6 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Solicitud } from './solicitud.entity';
 import { CreateSolicitudDto } from './dto/create-solicitud.dto';
-import { UpdateEstadoDto } from './dto/update-estado.dto';
 import { UpdateSolicitudDto } from './dto/update-solicitud.dto';
 import { SubirEvidenciasDto } from './dto/subir-evidencias.dto';
 import { SolicitarCorreccionDto } from './dto/solicitar-correccion.dto';
@@ -18,7 +17,6 @@ import { OfertaEnriquecida, OfertasService } from '../ofertas/ofertas.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { UsersService } from '../users/users.service';
 import { PagosService } from '../pagos/pagos.service';
-import { generarCodigoVerificacion } from './verificacion-codigo.util';
 
 export type SolicitudConOfertas = Solicitud & { ofertas: OfertaEnriquecida[] };
 
@@ -165,43 +163,43 @@ export class SolicitudesService {
     return this.repo.save(solicitud);
   }
 
-  async actualizarEstado(id: string, dto: UpdateEstadoDto): Promise<Solicitud> {
+  async publicar(id: string, clienteUsername: string): Promise<Solicitud> {
     const solicitud = await this.findOne(id);
-    solicitud.estado = dto.estado;
-    if (dto.trabajadorUsername)
-      solicitud.trabajadorAsignado = dto.trabajadorUsername;
-    // El código es estático por solicitud: se genera una sola vez al entrar
-    // en ejecución y no debe rotar si el estado vuelve a pasar por aquí.
-    if (dto.estado === 'ejecucion' && !solicitud.codigoVerificacion) {
-      solicitud.codigoVerificacion = generarCodigoVerificacion();
+    if (solicitud.clienteUsername !== clienteUsername) {
+      throw new ForbiddenException('No eres el dueño de esta solicitud');
     }
+    if (solicitud.estado !== 'borrador') {
+      throw new ConflictException('Esta solicitud no está en borrador');
+    }
+    solicitud.estado = 'publicado';
+    return this.repo.save(solicitud);
+  }
+
+  async aprobar(id: string, clienteUsername: string): Promise<Solicitud> {
+    const solicitud = await this.findOne(id);
+    if (solicitud.clienteUsername !== clienteUsername) {
+      throw new ForbiddenException('No eres el dueño de esta solicitud');
+    }
+    if (solicitud.estado !== 'revision') {
+      throw new ConflictException('Este trabajo no está en revisión');
+    }
+    solicitud.estado = 'finalizado';
     const guardada = await this.repo.save(solicitud);
 
-    if (dto.estado === 'ejecucion') {
+    // Camino normal (sin disputa): el cliente aprueba el trabajo
+    // entregado, así que el pago retenido pasa a liberado — solo cambio
+    // de estado interno, sin llamar a Bold (el dinero ya estaba en la
+    // cuenta de ObraRed desde que se aprobó el cobro).
+    await this.liberarPagoPorFinalizacion(guardada.id);
+    if (guardada.trabajadorAsignado) {
       await this.notificar(
-        guardada.clienteUsername,
-        'solicitud_en_ejecucion',
-        'Tu solicitud pasó a ejecución',
+        guardada.trabajadorAsignado,
+        'solicitud_finalizada',
+        'Tu trabajo fue marcado como finalizado',
         guardada.id,
         'solicitud',
         guardada.id,
       );
-    } else if (dto.estado === 'finalizado') {
-      // Camino normal (sin disputa): el cliente aprueba el trabajo
-      // entregado, así que el pago retenido pasa a liberado — solo cambio
-      // de estado interno, sin llamar a Bold (el dinero ya estaba en la
-      // cuenta de ObraRed desde que se aprobó el cobro).
-      await this.liberarPagoPorFinalizacion(guardada.id);
-      if (guardada.trabajadorAsignado) {
-        await this.notificar(
-          guardada.trabajadorAsignado,
-          'solicitud_finalizada',
-          'Tu trabajo fue marcado como finalizado',
-          guardada.id,
-          'solicitud',
-          guardada.id,
-        );
-      }
     }
 
     return guardada;
