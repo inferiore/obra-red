@@ -204,4 +204,27 @@ describe("OfertasDialog", () => {
     );
     expect(onAceptar).toHaveBeenCalledWith("sol-1", oferta);
   });
+
+  it("muestra la marca de abandono previo solo en las ofertas con abandonoPrevio", () => {
+    ofertasState.bySolicitud = {
+      "sol-1": [
+        { ...oferta, id: "oferta-marcada", nombre: "Marcado", abandonoPrevio: true },
+        { ...oferta, id: "oferta-limpia", nombre: "Limpio" },
+      ],
+    };
+
+    render(<OfertasDialog solicitud={solicitud} open onOpenChange={() => {}} />);
+
+    expect(screen.getAllByText("Este trabajador abandonó esta solicitud antes")).toHaveLength(1);
+  });
+
+  it("no ofrece aceptar las ofertas abandonadas", () => {
+    ofertasState.bySolicitud = {
+      "sol-1": [{ ...oferta, id: "oferta-ab", estado: "abandonada" }],
+    };
+
+    render(<OfertasDialog solicitud={solicitud} open onOpenChange={() => {}} />);
+
+    expect(screen.queryByRole("button", { name: /Aceptar oferta/i })).not.toBeInTheDocument();
+  });
 });

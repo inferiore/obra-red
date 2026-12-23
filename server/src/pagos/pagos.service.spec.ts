@@ -1228,4 +1228,234 @@ describe('PagosService', () => {
       );
     });
   });
+
+  describe('webhook tardío sobre solicitud cancelada o con soft delete', () => {
+    const rawBody = Buffer.from('{}');
+    const hook = (type: string, payment_id = 'ref-1') =>
+      service.procesarWebhook(rawBody, 'firma', { type, data: { payment_id } });
+
+    const solicitudCancelada = { id: 'solicitud-1', clienteUsername: 'cliente1', estado: 'cancelado' };
+    const solicitudSoftDeleted = {
+      id: 'solicitud-1',
+      clienteUsername: 'cliente1',
+      estado: 'publicado',
+      deletedAt: new Date(),
+    };
+
+    it.each([
+      ['cancelado', solicitudCancelada],
+      ['soft-deleted', solicitudSoftDeleted],
+    ])('carga la solicitud con withDeleted (%s)', async (_n, solicitud) => {
+      pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'pendiente_reconciliacion_manual' }));
+      solicitudesRepo.findOne.mockResolvedValue(solicitud);
+
+      await hook('SALE_APPROVED');
+
+      expect(solicitudesRepo.findOne).toHaveBeenCalledWith({
+        where: { id: 'solicitud-1' },
+        withDeleted: true,
+      });
+    });
+
+    it.each([
+      ['cancelado', solicitudCancelada],
+      ['soft-deleted', solicitudSoftDeleted],
+    ])(
+      '%s + SALE_APPROVED: nunca acepta, registra el evento, avisa a admins que Bold cobró y responde OK',
+      async (_n, solicitud) => {
+        pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'pendiente_reconciliacion_manual', boldReferenceId: undefined }));
+        solicitudesRepo.findOne.mockResolvedValue(solicitud);
+
+        await expect(hook('SALE_APPROVED', 'ref-nuevo')).resolves.toBeUndefined();
+
+        expect(ofertasService.aceptar).not.toHaveBeenCalled();
+        expect(pagosRepo.update).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'pago-1' }),
+          { eventoWebhookTrasCancelacion: 'SALE_APPROVED', boldReferenceId: 'ref-nuevo' },
+        );
+        expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
+          'pago_solicitud_cancelada_admin',
+          expect.stringContaining('Bold cobró un pago de una solicitud cancelada: hay que reembolsar a mano'),
+          'solicitud-1',
+          'pago',
+          'pago-1',
+        );
+        expect(notificacionesService.crear).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['cancelado', solicitudCancelada],
+      ['soft-deleted', solicitudSoftDeleted],
+    ])('%s + SALE_REJECTED: avisa que no hubo cobro y no acepta', async (_n, solicitud) => {
+      pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'pendiente_reconciliacion_manual' }));
+      solicitudesRepo.findOne.mockResolvedValue(solicitud);
+
+      await hook('SALE_REJECTED');
+
+      expect(ofertasService.aceptar).not.toHaveBeenCalled();
+      expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
+        'pago_solicitud_cancelada_admin',
+        expect.stringContaining('no hubo cobro, se puede cerrar sin reembolso'),
+        'solicitud-1',
+        'pago',
+        'pago-1',
+      );
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ eventoWebhookTrasCancelacion: 'SALE_REJECTED' }),
+      );
+    });
+
+    it('un pago aún pendiente/sin_confirmar pasa a pendiente_reconciliacion_manual con update condicional', async () => {
+      pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'sin_confirmar' }));
+      solicitudesRepo.findOne.mockResolvedValue(solicitudCancelada);
+
+      await hook('SALE_APPROVED');
+
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'pago-1', estado: expect.anything() }),
+        { estado: 'pendiente_reconciliacion_manual' },
+      );
+      expect(ofertasService.aceptar).not.toHaveBeenCalled();
+    });
+
+    it('idempotente: si el evento ya estaba registrado (update no afecta filas) no vuelve a avisar', async () => {
+      pagosRepo.findOne.mockResolvedValue(
+        mkPago({ estado: 'pendiente_reconciliacion_manual', eventoWebhookTrasCancelacion: 'SALE_APPROVED' }),
+      );
+      solicitudesRepo.findOne.mockResolvedValue(solicitudCancelada);
+      pagosRepo.update.mockResolvedValue({ affected: 0 });
+
+      await hook('SALE_APPROVED');
+
+      expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+      expect(ofertasService.aceptar).not.toHaveBeenCalled();
+    });
+
+    it('un pago ya rechazado/liberado no se concilia por la cancelación', async () => {
+      pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'rechazado' }));
+      solicitudesRepo.findOne.mockResolvedValue(solicitudCancelada);
+
+      await hook('SALE_REJECTED');
+
+      expect(pagosRepo.update).not.toHaveBeenCalled();
+      expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+    });
+
+    it('eventos que no son SALE_* se ignoran', async () => {
+      pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'pendiente_reconciliacion_manual' }));
+      solicitudesRepo.findOne.mockResolvedValue(solicitudCancelada);
+
+      await hook('OTRO');
+
+      expect(pagosRepo.update).not.toHaveBeenCalled();
+      expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+    });
+
+    it('perder el reclamo del pago porque la cancelación ganó la carrera: aplica la rama de solicitud cancelada', async () => {
+      pagosRepo.findOne
+        .mockResolvedValueOnce(mkPago({ estado: 'pendiente' })) // lectura inicial
+        .mockResolvedValueOnce(mkPago({ estado: 'pendiente_reconciliacion_manual' })); // recarga
+      solicitudesRepo.findOne
+        .mockResolvedValueOnce({ id: 'solicitud-1', clienteUsername: 'cliente1', estado: 'publicado' }) // aún vigente
+        .mockResolvedValueOnce(solicitudCancelada); // tras perder el reclamo
+      pagosRepo.update.mockResolvedValueOnce({ affected: 0 }); // reclamo perdido
+
+      await hook('SALE_APPROVED');
+
+      expect(ofertasService.aceptar).not.toHaveBeenCalled();
+      expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
+        'pago_solicitud_cancelada_admin',
+        expect.stringContaining('Bold cobró'),
+        'solicitud-1',
+        'pago',
+        'pago-1',
+      );
+    });
+
+    it('fallback de aplicarResultado: si aceptar falla porque la solicitud quedó cancelada, queda en manual, registra el evento y avisa a admins', async () => {
+      pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'pendiente' }));
+      solicitudesRepo.findOne
+        .mockResolvedValueOnce({ id: 'solicitud-1', clienteUsername: 'cliente1', estado: 'publicado' }) // chequeo previo
+        .mockResolvedValueOnce(solicitudSoftDeleted); // tras fallar aceptar
+      ofertasService.aceptar.mockRejectedValue(new NotFoundException('Solicitud no encontrada'));
+
+      await hook('SALE_APPROVED');
+
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        { id: 'pago-1' },
+        { estado: 'pendiente_reconciliacion_manual' },
+      );
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'pago-1' }),
+        { eventoWebhookTrasCancelacion: 'SALE_APPROVED' },
+      );
+      expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
+        'pago_solicitud_cancelada_admin',
+        expect.stringContaining('Bold cobró'),
+        'solicitud-1',
+        'pago',
+        'pago-1',
+      );
+    });
+
+    it('fallback de aplicarResultado por otra causa (oferta expirada): no avisa como solicitud cancelada', async () => {
+      pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'pendiente' }));
+      solicitudesRepo.findOne.mockResolvedValue({ id: 'solicitud-1', clienteUsername: 'cliente1', estado: 'publicado' });
+      ofertasService.aceptar.mockRejectedValue(new ConflictException('expiró'));
+
+      await hook('SALE_APPROVED');
+
+      expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('validarOfertaParaPago: solicitud cancelada', () => {
+    it('crearIntento y crearPagoBoton responden 409 si la solicitud está cancelada', async () => {
+      ofertasRepo.findOne.mockResolvedValue({
+        id: 'oferta-1',
+        estado: 'pendiente',
+        createdAt: diasAtras(1),
+        solicitudId: 'solicitud-1',
+        precio: 100000,
+      });
+      pagosRepo.findOne.mockResolvedValue(null);
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+        estado: 'cancelado',
+      });
+
+      await expect(
+        service.crearIntento({ ofertaId: 'oferta-1', deviceFingerprint: {} } as any, 'cliente1'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.crearPagoBoton('oferta-1', 'cliente1')).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      expect(paymentProvider.crearIntento).not.toHaveBeenCalled();
+      expect(pagosRepo.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('moverAConciliacionPorCancelacion', () => {
+    it('hace un update condicional (pendiente/sin_confirmar/retenido) y devuelve cuántos movió', async () => {
+      const manager = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+
+      const n = await service.moverAConciliacionPorCancelacion(manager as any, 'solicitud-1');
+
+      expect(n).toBe(1);
+      expect(manager.update).toHaveBeenCalledWith(
+        Pago,
+        { solicitudId: 'solicitud-1', estado: expect.anything() },
+        { estado: 'pendiente_reconciliacion_manual' },
+      );
+    });
+
+    it('devuelve 0 si no había ningún pago en esos estados', async () => {
+      const manager = { update: jest.fn().mockResolvedValue({ affected: 0 }) };
+
+      await expect(service.moverAConciliacionPorCancelacion(manager as any, 's')).resolves.toBe(0);
+    });
+  });
 });

@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import { FilesService } from './files.service';
 import { File } from './files.entity';
 import { Solicitud } from '../solicitudes/solicitud.entity';
+import { Oferta } from '../ofertas/oferta.entity';
 import { JwtPayload } from '../auth/jwt-payload.interface';
 import { POLITICA_FILES } from './files-policy';
 
@@ -33,6 +34,7 @@ describe('FilesService', () => {
     delete: jest.Mock;
   };
   let solicitudesRepo: { findOne: jest.Mock };
+  let ofertasRepo: { findOne: jest.Mock };
   let unlinkSpy: jest.SpiedFunction<typeof fs.promises.unlink>;
 
   beforeEach(async () => {
@@ -45,6 +47,7 @@ describe('FilesService', () => {
     };
 
     solicitudesRepo = { findOne: jest.fn().mockResolvedValue(solicitudBase('ejecucion')) };
+    ofertasRepo = { findOne: jest.fn().mockResolvedValue({ id: 'of-1', solicitudId: 'sol-1' }) };
     unlinkSpy = jest
       .spyOn(fs.promises, 'unlink')
       .mockResolvedValue(undefined);
@@ -54,6 +57,7 @@ describe('FilesService', () => {
         FilesService,
         { provide: getRepositoryToken(File), useValue: filesRepo },
         { provide: getRepositoryToken(Solicitud), useValue: solicitudesRepo },
+        { provide: getRepositoryToken(Oferta), useValue: ofertasRepo },
       ],
     }).compile();
 
@@ -157,9 +161,12 @@ describe('FilesService', () => {
   describe('autorizar (matriz tipo x rol x acción)', () => {
     const tipos = Object.keys(POLITICA_FILES);
 
-    it('cubre los 6 tipos conocidos', () => {
+    it('cubre los 9 tipos conocidos', () => {
       expect(tipos.sort()).toEqual(
         [
+          'abandonada-antes',
+          'abandonada-despues',
+          'abandonada-durante',
           'correccion',
           'evidencia-antes',
           'evidencia-despues',
@@ -233,6 +240,52 @@ describe('FilesService', () => {
       expect(await puede('subir', admin, 'evidencia-disputa')).toBe(false);
       expect(await puede('subir', ajeno, 'evidencia-disputa')).toBe(false);
       expect(await puede('subir', clienteAjeno, 'evidencia-disputa')).toBe(false);
+    });
+
+    const abandonadas = ['abandonada-antes', 'abandonada-durante', 'abandonada-despues'];
+
+    it.each(abandonadas)('listar %s: solo cliente dueño y admin', async (object) => {
+      expect(await puede('listar', dueno, object, 'publicado')).toBe(true);
+      expect(await puede('listar', admin, object, 'publicado')).toBe(true);
+      expect(await puede('listar', clienteAjeno, object, 'publicado')).toBe(false);
+      expect(await puede('listar', asignado, object, 'publicado')).toBe(false);
+      expect(await puede('listar', ajeno, object, 'publicado')).toBe(false);
+    });
+
+    it.each(abandonadas)('subir %s: nadie', async (object) => {
+      for (const u of [dueno, asignado, admin, ajeno, clienteAjeno]) {
+        expect(await puede('subir', u, object, 'publicado')).toBe(false);
+      }
+    });
+
+    it('abandonada-*: resuelve la solicitud a partir del id de la oferta', async () => {
+      ofertasRepo.findOne.mockResolvedValue({ id: 'of-9', solicitudId: 'sol-7' });
+      solicitudesRepo.findOne.mockResolvedValue({ ...solicitudBase('publicado'), id: 'sol-7' });
+
+      await service.autorizar('listar', dueno, 'abandonada-antes', 'of-9');
+
+      expect(ofertasRepo.findOne).toHaveBeenCalledWith({ where: { id: 'of-9' } });
+      expect(solicitudesRepo.findOne).toHaveBeenCalledWith({ where: { id: 'sol-7' } });
+    });
+
+    it('abandonada-*: 404 si la oferta no existe', async () => {
+      ofertasRepo.findOne.mockResolvedValue(null);
+      await expect(service.autorizar('listar', admin, 'abandonada-antes', 'x')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+
+    it.each([...evidencias, 'solicitud', 'evidencia-disputa', 'correccion'])(
+      'subir %s: nadie puede si la solicitud está cancelada',
+      async (object) => {
+        for (const u of [dueno, asignado, admin]) {
+          expect(await puede('subir', u, object, 'cancelado')).toBe(false);
+        }
+      },
+    );
+
+    it('listar sigue permitido en una solicitud cancelada', async () => {
+      expect(await puede('listar', dueno, 'evidencia-antes', 'cancelado')).toBe(true);
     });
 
     it('trabajador sin asignado no coincide con solicitud sin trabajadorAsignado', async () => {

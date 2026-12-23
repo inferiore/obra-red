@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 import { ESTADO_LABELS, type SolicitudEstado } from "@/types/solicitud";
-import { AlertTriangle, CheckCircle2, Circle, Eye, FileEdit, Flag, Loader2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Circle, Eye, FileEdit, Flag, Loader2, XCircle } from "lucide-react";
 
 const STYLES: Record<SolicitudEstado, string> = {
   borrador: "bg-muted text-muted-foreground border-border",
@@ -10,6 +10,7 @@ const STYLES: Record<SolicitudEstado, string> = {
   corrigiendo: "bg-orange-500/10 text-orange-600 dark:text-orange-400 border-orange-500/30",
   disputa: "bg-destructive/10 text-destructive border-destructive/30",
   finalizado: "bg-success/10 text-success border-success/30",
+  cancelado: "bg-muted text-muted-foreground border-border line-through",
 };
 
 const ICONS: Record<SolicitudEstado, typeof Circle> = {
@@ -20,6 +21,7 @@ const ICONS: Record<SolicitudEstado, typeof Circle> = {
   corrigiendo: AlertTriangle,
   disputa: Flag,
   finalizado: CheckCircle2,
+  cancelado: XCircle,
 };
 
 export const EstadoBadge = ({ estado, className }: { estado: SolicitudEstado; className?: string }) => {

@@ -3,7 +3,7 @@ import { ConfirmacionAcuerdoDialog } from "@/components/ConfirmacionAcuerdoDialo
 import { PagoFlowDialog } from "@/components/PagoFlowDialog";
 import { BotonPagoBoldDialog } from "@/components/BotonPagoBoldDialog";
 import { BOTON_PAGOS_ACTIVO } from "@/lib/featureFlags";
-import { Star, Calendar, CheckCircle2, Sparkles, ShieldCheck, Briefcase, User } from "lucide-react";
+import { Star, Calendar, CheckCircle2, Sparkles, ShieldCheck, Briefcase, User, AlertTriangle } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -121,6 +121,13 @@ const OfertaCard = ({
       </div>
     </div>
 
+    {oferta.abandonoPrevio && (
+      <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-warning bg-warning/10 rounded-md px-2.5 py-1.5">
+        <AlertTriangle size={12} />
+        Este trabajador abandonó esta solicitud antes
+      </p>
+    )}
+
     <p className="text-sm text-muted-foreground mt-3 line-clamp-3">"{oferta.mensaje}"</p>
 
     {destacada && razon && (
@@ -160,7 +167,10 @@ export const OfertasDialog = ({ solicitud, open, onOpenChange, onAceptar }: Prop
 
   const ofertasOrdenadas = useMemo(() => {
     if (!solicitud) return [];
-    const ofertas = ofertasBySolicitud[solicitud.id] ?? [];
+    // Las `abandonada` son historial, no opciones para aceptar.
+    const ofertas = (ofertasBySolicitud[solicitud.id] ?? []).filter(
+      (o) => o.estado !== "abandonada"
+    );
     return ordenarPorMejor(ofertas, solicitud.presupuesto);
   }, [solicitud, ofertasBySolicitud]);
 

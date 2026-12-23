@@ -215,4 +215,84 @@ describe("solicitudesStore", () => {
       );
     });
   });
+
+  describe("cancelar", () => {
+    it("204 (sin cuerpo): quita la solicitud de la lista y devuelve null", async () => {
+      useSolicitudesStore.setState({
+        solicitudes: [crearSolicitud({ estado: "publicado" }), crearSolicitud({ id: "sol-2" })],
+      });
+      mockedApiFetch.mockResolvedValueOnce(undefined);
+
+      const r = await useSolicitudesStore.getState().cancelar("sol-1", "ya_no_necesito", "texto");
+
+      expect(mockedApiFetch).toHaveBeenCalledWith("/solicitudes/sol-1/cancelar", {
+        method: "PATCH",
+        body: { motivo: "ya_no_necesito", detalle: "texto" },
+        token: "fake-token",
+      });
+      expect(r).toBeNull();
+      expect(useSolicitudesStore.getState().solicitudes.map((s) => s.id)).toEqual(["sol-2"]);
+    });
+
+    it("200 con la Solicitud: la reemplaza y la devuelve", async () => {
+      useSolicitudesStore.setState({ solicitudes: [crearSolicitud({ estado: "ejecucion" })] });
+      const cancelada = crearSolicitud({ estado: "cancelado", canceladaRol: "cliente" });
+      mockedApiFetch.mockResolvedValueOnce(cancelada);
+
+      const r = await useSolicitudesStore.getState().cancelar("sol-1", "ya_no_necesito");
+
+      expect(r).toEqual(cancelada);
+      expect(useSolicitudesStore.getState().solicitudes).toEqual([cancelada]);
+    });
+
+    it("propaga el error y no toca la lista", async () => {
+      useSolicitudesStore.setState({ solicitudes: [crearSolicitud()] });
+      mockedApiFetch.mockRejectedValueOnce(new Error("409"));
+
+      await expect(
+        useSolicitudesStore.getState().cancelar("sol-1", "ya_no_necesito")
+      ).rejects.toThrow("409");
+      expect(useSolicitudesStore.getState().solicitudes).toHaveLength(1);
+    });
+  });
+
+  describe("abandonar", () => {
+    it("reemplaza la solicitud por la devuelta (ya en publicado)", async () => {
+      useSolicitudesStore.setState({
+        solicitudes: [crearSolicitud({ estado: "ejecucion", trabajadorAsignado: "t1" })],
+      });
+      const republicada = crearSolicitud({ estado: "publicado" });
+      mockedApiFetch.mockResolvedValueOnce(republicada);
+
+      await useSolicitudesStore.getState().abandonar("sol-1", "sin_disponibilidad");
+
+      expect(mockedApiFetch).toHaveBeenCalledWith("/solicitudes/sol-1/abandonar", {
+        method: "PATCH",
+        body: { motivo: "sin_disponibilidad", detalle: undefined },
+        token: "fake-token",
+      });
+      expect(useSolicitudesStore.getState().solicitudes).toEqual([republicada]);
+    });
+  });
+
+  describe("fetchMotivosCancelacion", () => {
+    it("pide la lista una sola vez y la cachea", async () => {
+      useSolicitudesStore.setState({ motivosCancelacion: null });
+      const motivos = {
+        cliente: [{ codigo: "otro", texto: "Otro" }],
+        trabajador: [],
+        admin: [],
+      };
+      mockedApiFetch.mockResolvedValueOnce(motivos);
+
+      await useSolicitudesStore.getState().fetchMotivosCancelacion();
+      const segunda = await useSolicitudesStore.getState().fetchMotivosCancelacion();
+
+      expect(mockedApiFetch).toHaveBeenCalledTimes(1);
+      expect(mockedApiFetch).toHaveBeenCalledWith("/solicitudes/motivos-cancelacion", {
+        token: "fake-token",
+      });
+      expect(segunda).toEqual(motivos);
+    });
+  });
 });

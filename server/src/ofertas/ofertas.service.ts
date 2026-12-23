@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Not, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Not, Repository } from 'typeorm';
 import { Oferta } from './oferta.entity';
 import { Solicitud } from '../solicitudes/solicitud.entity';
 import { User } from '../users/user.entity';
@@ -37,6 +37,27 @@ export interface OfertaEnriquecida {
   mensaje: string;
   estado: Oferta['estado'];
   createdAt: Date;
+  // Derivado en lectura (no se guarda): el trabajador tiene otra oferta
+  // `abandonada` en esta misma solicitud. Solo se calcula para el cliente
+  // dueño y el admin; para los demás siempre es false.
+  abandonoPrevio: boolean;
+  // Datos del abandono: solo vienen poblados en ofertas `abandonada`, que
+  // únicamente ven el cliente dueño y el admin.
+  motivoAbandono: string | null;
+  motivoAbandonoDetalle: string | null;
+  abandonadaAt: Date | null;
+  evidenciaNota: string | null;
+}
+
+export interface UsuarioLector {
+  username: string;
+  role: string;
+}
+
+export interface DatosAbandono {
+  motivo: string;
+  detalle: string | null;
+  evidenciaNota: string | null;
 }
 
 export const DIAS_VIGENCIA_OFERTA = 3;
@@ -90,7 +111,12 @@ export class OfertasService {
     }
   }
 
-  async findBySolicitud(solicitudId: string): Promise<OfertaEnriquecida[]> {
+  // `lector` determina si ve las ofertas `abandonada` y la marca
+  // `abandonoPrevio`: solo el admin y el cliente dueño de la solicitud.
+  async findBySolicitud(
+    solicitudId: string,
+    lector: UsuarioLector,
+  ): Promise<OfertaEnriquecida[]> {
     // findOne excluye solicitudes soft-deleted: para ellas no hay ofertas visibles.
     const solicitud = await this.solicitudesRepo.findOne({ where: { id: solicitudId } });
     if (!solicitud) return [];
@@ -98,35 +124,75 @@ export class OfertasService {
       where: { solicitudId },
       order: { createdAt: 'ASC' },
     });
-    const vigentes = ofertas.filter((o) => !estaExpirada(o.createdAt));
-    const trabajadores = await this.usersService.findByUsernames(
-      vigentes.map((o) => o.trabajadorUsername),
-    );
-    return vigentes.map((o) => this.enriquecer(o, trabajadores));
+    const privilegiado =
+      lector.role === 'admin' ||
+      (lector.role === 'cliente' && solicitud.clienteUsername === lector.username);
+    return this.enriquecerLista(ofertas, () => privilegiado);
   }
 
+  // `solicitudIdsPrivilegiadas`: ids de solicitudes cuyas ofertas `abandonada`
+  // puede ver quien consulta (todas si es admin, las propias si es cliente).
   async findBySolicitudIds(
     solicitudIds: string[],
+    solicitudIdsPrivilegiadas: ReadonlySet<string> = new Set(),
   ): Promise<Map<string, OfertaEnriquecida[]>> {
     if (solicitudIds.length === 0) return new Map();
     const ofertas = await this.ofertasRepo.find({
       where: { solicitudId: In(solicitudIds) },
       order: { createdAt: 'ASC' },
     });
-    const vigentes = ofertas.filter((o) => !estaExpirada(o.createdAt));
-    const trabajadores = await this.usersService.findByUsernames(
-      vigentes.map((o) => o.trabajadorUsername),
+    const lista = await this.enriquecerLista(ofertas, (id) =>
+      solicitudIdsPrivilegiadas.has(id),
     );
     const bySolicitud = new Map<string, OfertaEnriquecida[]>();
-    for (const o of vigentes) {
-      const lista = bySolicitud.get(o.solicitudId) ?? [];
-      lista.push(this.enriquecer(o, trabajadores));
-      bySolicitud.set(o.solicitudId, lista);
+    for (const o of lista) {
+      const grupo = bySolicitud.get(o.solicitudId) ?? [];
+      grupo.push(o);
+      bySolicitud.set(o.solicitudId, grupo);
     }
     return bySolicitud;
   }
 
-  private enriquecer(o: Oferta, trabajadores: Map<string, User>): OfertaEnriquecida {
+  // Una sola pasada sobre las ofertas ya cargadas (sin consultas extra por
+  // oferta): oculta las `abandonada` a quien no es privilegiado, descarta las
+  // expiradas y calcula `abandonoPrevio` ANTES de filtrar, porque la oferta
+  // abandonada puede haber expirado o quedar oculta.
+  private async enriquecerLista(
+    ofertas: Oferta[],
+    esPrivilegiada: (solicitudId: string) => boolean,
+  ): Promise<OfertaEnriquecida[]> {
+    const abandonadores = new Map<string, Set<string>>();
+    for (const o of ofertas) {
+      if (o.estado !== 'abandonada') continue;
+      const set = abandonadores.get(o.solicitudId) ?? new Set<string>();
+      set.add(o.trabajadorUsername);
+      abandonadores.set(o.solicitudId, set);
+    }
+    // Una abandonada es historial: no expira por antigüedad.
+    const visibles = ofertas.filter((o) =>
+      o.estado === 'abandonada'
+        ? esPrivilegiada(o.solicitudId)
+        : !estaExpirada(o.createdAt),
+    );
+    const trabajadores = await this.usersService.findByUsernames(
+      visibles.map((o) => o.trabajadorUsername),
+    );
+    return visibles.map((o) =>
+      this.enriquecer(
+        o,
+        trabajadores,
+        o.estado !== 'abandonada' &&
+          esPrivilegiada(o.solicitudId) &&
+          !!abandonadores.get(o.solicitudId)?.has(o.trabajadorUsername),
+      ),
+    );
+  }
+
+  private enriquecer(
+    o: Oferta,
+    trabajadores: Map<string, User>,
+    abandonoPrevio: boolean,
+  ): OfertaEnriquecida {
     const trabajador = trabajadores.get(o.trabajadorUsername);
     const { tarifaServicio, total } = calcularTarifaServicio(
       o.precio,
@@ -150,6 +216,11 @@ export class OfertasService {
       mensaje: o.mensaje,
       estado: o.estado,
       createdAt: o.createdAt,
+      abandonoPrevio,
+      motivoAbandono: o.motivoAbandono ?? null,
+      motivoAbandonoDetalle: o.motivoAbandonoDetalle ?? null,
+      abandonadaAt: o.abandonadaAt ?? null,
+      evidenciaNota: o.evidenciaNota ?? null,
     };
   }
 
@@ -202,6 +273,59 @@ export class OfertasService {
     await this.ofertasRepo.delete({ solicitudId });
   }
 
+  // Cualquier oferta, de cualquier estado (incluidas las expiradas): decide si
+  // cancelar una solicitud publicada es borrado físico o soft delete.
+  async contarPorSolicitud(solicitudId: string): Promise<number> {
+    return this.ofertasRepo.count({ where: { solicitudId } });
+  }
+
+  // Helpers transaccionales de la cancelación/abandono: reciben el `manager`
+  // de la transacción de SolicitudesService para que todo sea atómico.
+
+  // Pasa a `rechazada` las ofertas `pendiente` de la solicitud y las devuelve
+  // (para notificar a sus trabajadores).
+  async rechazarPendientes(
+    manager: EntityManager,
+    solicitudId: string,
+  ): Promise<Oferta[]> {
+    const pendientes = await manager.find(Oferta, {
+      where: { solicitudId, estado: 'pendiente' },
+    });
+    if (pendientes.length > 0) {
+      await manager.update(
+        Oferta,
+        { solicitudId, estado: 'pendiente' },
+        { estado: 'rechazada' },
+      );
+    }
+    return pendientes;
+  }
+
+  // La oferta `aceptada` de la solicitud pasa a `abandonada` con los datos del
+  // abandono. Devuelve la oferta, o null si no hay ninguna aceptada.
+  async marcarAbandonada(
+    manager: EntityManager,
+    solicitudId: string,
+    datos: DatosAbandono,
+  ): Promise<Oferta | null> {
+    const oferta = await manager.findOne(Oferta, {
+      where: { solicitudId, estado: 'aceptada' },
+    });
+    if (!oferta) return null;
+    await manager.update(
+      Oferta,
+      { id: oferta.id },
+      {
+        estado: 'abandonada',
+        motivoAbandono: datos.motivo,
+        motivoAbandonoDetalle: datos.detalle,
+        abandonadaAt: new Date(),
+        evidenciaNota: datos.evidenciaNota,
+      },
+    );
+    return oferta;
+  }
+
   async aceptar(ofertaId: string): Promise<Solicitud> {
     const solicitud = await this.dataSource.transaction(async (manager) => {
       const oferta = await manager.findOne(Oferta, { where: { id: ofertaId } });
@@ -214,10 +338,18 @@ export class OfertasService {
         where: { id: oferta.solicitudId },
       });
       if (!solicitud) throw new NotFoundException('Solicitud no encontrada');
+      // Una solicitud cancelada es de solo lectura: un pago aprobado que llega
+      // tarde no puede reactivarla (PagosService manda ese pago a conciliación).
+      if (solicitud.estado === 'cancelado') {
+        throw new ConflictException('Esta solicitud fue cancelada');
+      }
 
+      // Solo se rechazan las hermanas `pendiente`: tras un abandono la
+      // solicitud conserva una oferta `abandonada` (y quizá `rechazada`s
+      // anteriores) que no deben pisarse.
       await manager.update(
         Oferta,
-        { solicitudId: oferta.solicitudId, id: Not(ofertaId) },
+        { solicitudId: oferta.solicitudId, id: Not(ofertaId), estado: 'pendiente' },
         { estado: 'rechazada' },
       );
       await manager.update(Oferta, { id: ofertaId }, { estado: 'aceptada' });

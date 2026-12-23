@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { EntityManager, In, IsNull, Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
 import { Pago, PagoEstado } from './pago.entity';
 import { Oferta } from '../ofertas/oferta.entity';
@@ -130,6 +130,9 @@ export class PagosService {
     if (!solicitud) throw new NotFoundException('Solicitud no encontrada');
     if (solicitud.clienteUsername !== clienteUsername) {
       throw new ForbiddenException('No tienes acceso a esta solicitud');
+    }
+    if (solicitud.estado === 'cancelado') {
+      throw new ConflictException('Esta solicitud fue cancelada y no admite pagos');
     }
 
     return { oferta, solicitud };
@@ -324,6 +327,25 @@ export class PagosService {
     return this.pagosRepo.save(pago);
   }
 
+  // Cancelación/abandono: todo dinero cobrado o posiblemente cobrado pasa a
+  // conciliación manual (nunca se reembolsa automáticamente). UPDATE
+  // condicional dentro de la transacción de la cancelación: solo toca pagos
+  // que siguen en curso o retenidos. Devuelve cuántos pagos movió.
+  async moverAConciliacionPorCancelacion(
+    manager: EntityManager,
+    solicitudId: string,
+  ): Promise<number> {
+    const res = await manager.update(
+      Pago,
+      {
+        solicitudId,
+        estado: In<PagoEstado>(['pendiente', 'sin_confirmar', 'retenido']),
+      },
+      { estado: 'pendiente_reconciliacion_manual' },
+    );
+    return res.affected ?? 0;
+  }
+
   async marcarEstado(pagoId: string, estado: PagoEstado): Promise<Pago> {
     const pago = await this.pagosRepo.findOne({ where: { id: pagoId } });
     if (!pago) throw new NotFoundException('Pago no encontrado');
@@ -381,6 +403,13 @@ export class PagosService {
       );
       return;
     }
+    // Solicitud cancelada o con soft delete: el webhook nunca reactiva nada.
+    // Va antes del chequeo de terminales porque el pago de una solicitud
+    // cancelada ya está en pendiente_reconciliacion_manual (terminal).
+    if (await this.solicitudCancelada(pago.solicitudId)) {
+      await this.manejarWebhookSolicitudCancelada(pago, tipo, paymentId);
+      return;
+    }
     if (pago.resueltoManualmentePor) {
       await this.manejarWebhookTrasResolucionManual(pago, tipo, paymentId);
       return;
@@ -405,6 +434,9 @@ export class PagosService {
       const actual = await this.pagosRepo.findOne({ where: { id: pago.id } });
       if (actual?.resueltoManualmentePor) {
         await this.manejarWebhookTrasResolucionManual(actual, tipo, paymentId);
+      } else if (actual && (await this.solicitudCancelada(actual.solicitudId))) {
+        // La cancelación se confirmó entre la lectura y el reclamo del pago.
+        await this.manejarWebhookSolicitudCancelada(actual, tipo, paymentId);
       }
     }
   }
@@ -451,6 +483,7 @@ export class PagosService {
           { estado: 'pendiente_reconciliacion_manual' },
         );
         pago.estado = 'pendiente_reconciliacion_manual';
+        await this.avisarSiSolicitudCancelada(pago);
         return { gano: true, pago };
       }
     }
@@ -480,6 +513,86 @@ export class PagosService {
       }
     }
     return { gano: true, pago };
+  }
+
+  // true si la solicitud está `cancelado` o con soft delete (por eso
+  // withDeleted: el findOne normal no la vería).
+  private async solicitudCancelada(solicitudId: string): Promise<boolean> {
+    const solicitud = await this.solicitudesRepo.findOne({
+      where: { id: solicitudId },
+      withDeleted: true,
+    });
+    return !!solicitud && (solicitud.estado === 'cancelado' || !!solicitud.deletedAt);
+  }
+
+  // Webhook (SALE_APPROVED / SALE_REJECTED) sobre un pago cuya solicitud está
+  // cancelada o con soft delete. No toca oferta ni solicitud: deja el pago en
+  // conciliación manual, registra el evento recibido y avisa a los admins una
+  // sola vez (el UPDATE condicional sobre eventoWebhookTrasCancelacion es la
+  // guarda de idempotencia). Siempre responde OK a Bold.
+  private async manejarWebhookSolicitudCancelada(
+    pago: Pago,
+    tipo: string | undefined,
+    paymentId: string | undefined,
+  ): Promise<void> {
+    if (tipo !== 'SALE_APPROVED' && tipo !== 'SALE_REJECTED') {
+      this.logger.log(`Webhook de Bold ignorado (type=${tipo})`);
+      return;
+    }
+    // Pagos que ya tuvieron un desenlace propio (rechazado/liberado/reembolsado)
+    // no tienen nada que conciliar por la cancelación.
+    if (['rechazado', 'liberado', 'reembolsado'].includes(pago.estado)) return;
+
+    const boldReferenceId = pago.boldReferenceId ?? paymentId;
+    const reclamo = await this.pagosRepo.update(
+      { id: pago.id, eventoWebhookTrasCancelacion: IsNull() },
+      {
+        eventoWebhookTrasCancelacion: tipo,
+        ...(boldReferenceId ? { boldReferenceId } : {}),
+      },
+    );
+    if (reclamo.affected !== 1) return; // ya registrado y avisado
+
+    await this.pagosRepo.update(
+      { id: pago.id, estado: In<PagoEstado>(['pendiente', 'sin_confirmar']) },
+      { estado: 'pendiente_reconciliacion_manual' },
+    );
+    await this.notificarAdminsPagoCancelada(pago, tipo === 'SALE_APPROVED');
+  }
+
+  private async notificarAdminsPagoCancelada(
+    pago: Pago,
+    cobrado: boolean,
+  ): Promise<void> {
+    await this.notificacionesService.notificarAdmins(
+      'pago_solicitud_cancelada_admin',
+      cobrado
+        ? 'Bold cobró un pago de una solicitud cancelada: hay que reembolsar a mano.'
+        : 'Bold rechazó un pago de una solicitud cancelada: no hubo cobro, se puede cerrar sin reembolso.',
+      pago.solicitudId,
+      'pago',
+      pago.id,
+    );
+  }
+
+  // Fallback de aplicarResultado: si aceptar() falló porque la solicitud quedó
+  // cancelada (o con soft delete) en medio de la aprobación, el cobro es real
+  // y hay que avisar a los admins, igual que con un webhook tardío.
+  private async avisarSiSolicitudCancelada(pago: Pago): Promise<void> {
+    try {
+      if (!(await this.solicitudCancelada(pago.solicitudId))) return;
+      const reclamo = await this.pagosRepo.update(
+        { id: pago.id, eventoWebhookTrasCancelacion: IsNull() },
+        { eventoWebhookTrasCancelacion: 'SALE_APPROVED' },
+      );
+      if (reclamo.affected !== 1) return;
+      await this.notificarAdminsPagoCancelada(pago, true);
+    } catch (err) {
+      this.logger.error(
+        `No se pudo avisar a los admins del pago ${pago.id} sobre una solicitud cancelada`,
+        err instanceof Error ? err.stack : err,
+      );
+    }
   }
 
   // Webhook sobre un pago que un admin ya resolvió a mano: si coincide se

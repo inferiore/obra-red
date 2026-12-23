@@ -105,119 +105,217 @@ const solicitudPublicadaSinAsignar: Solicitud = {
   createdAt: "2026-09-01T00:00:00.000Z",
 };
 
-describe("Dashboard - eliminar solicitud publicada (cliente dueño)", () => {
-  beforeEach(() => {
-    mockedApiFetch.mockReset();
+const MOTIVOS = {
+  cliente: [
+    { codigo: "ya_no_necesito", texto: "Ya no necesito el servicio" },
+    { codigo: "otro", texto: "Otro (texto libre)" },
+  ],
+  trabajador: [
+    { codigo: "sin_disponibilidad", texto: "No tengo disponibilidad para hacerlo" },
+    { codigo: "otro", texto: "Otro (texto libre)" },
+  ],
+  admin: [{ codigo: "otro", texto: "Otro (texto libre)" }],
+};
 
-    useAuthStore.setState({
-      user: {
-        username: "cliente1",
-        name: "Cliente Uno",
-        role: "cliente",
-      },
-      token: "fake-token",
-    });
-    useNotificacionesStore.setState({ items: [], noLeidas: 0 });
+const mockApi = (lista: Solicitud[], extra?: (path: string, options?: { method?: string }) => unknown) =>
+  mockedApiFetch.mockImplementation(async (path: string, options?: { method?: string }) => {
+    const r = extra?.(path, options);
+    if (r !== undefined) return r === null ? undefined : r;
+    if (path === "/solicitudes") return lista;
+    if (path === "/solicitudes/motivos-cancelacion") return MOTIVOS;
+    if (path === "/notificaciones") return [];
+    if (path === "/mensajes/conversaciones") return [];
+    return undefined;
   });
 
-  it("muestra el botón de eliminar y borra la solicitud al confirmar", async () => {
-    mockedApiFetch.mockImplementation(async (path: string, options?: { method?: string }) => {
-      if (options?.method === "DELETE") return {};
-      if (path === "/solicitudes") return [solicitudPublicadaSinAsignar];
-      if (path === "/notificaciones") return [];
-      if (path === "/mensajes/conversaciones") return [];
-      return {};
-    });
-    useSolicitudesStore.setState({
-      solicitudes: [solicitudPublicadaSinAsignar],
-      loading: false,
-    });
+const loguear = (role: "cliente" | "trabajador", username: string) =>
+  useAuthStore.setState({
+    user: { username, name: username, role },
+    token: "fake-token",
+  });
+
+describe("Dashboard - cancelar solicitud (cliente dueño)", () => {
+  beforeEach(() => {
+    mockedApiFetch.mockReset();
+    loguear("cliente", "cliente1");
+    useNotificacionesStore.setState({ items: [], noLeidas: 0 });
+    useSolicitudesStore.setState({ solicitudes: [], loading: false, motivosCancelacion: null });
+  });
+
+  it("cancela una solicitud publicada y la quita de la lista cuando el backend responde 204", async () => {
+    mockApi([solicitudPublicadaSinAsignar], (path, o) =>
+      o?.method === "PATCH" && path.endsWith("/cancelar") ? null : undefined
+    );
+    useSolicitudesStore.setState({ solicitudes: [solicitudPublicadaSinAsignar] });
 
     renderDashboard();
 
-    const botonEliminar = await screen.findByRole("button", {
-      name: /eliminar solicitud/i,
-    });
-    fireEvent.click(botonEliminar);
-
-    const botonConfirmar = await screen.findByRole("button", {
-      name: /sí, eliminar/i,
-    });
-    fireEvent.click(botonConfirmar);
+    fireEvent.click(await screen.findByRole("button", { name: /cancelar solicitud/i }));
+    fireEvent.click(await screen.findByRole("radio", { name: /ya no necesito el servicio/i }));
+    fireEvent.click(screen.getByRole("button", { name: /confirmar cancelación/i }));
 
     await waitFor(() => {
       expect(mockedApiFetch).toHaveBeenCalledWith(
-        `/solicitudes/${solicitudPublicadaSinAsignar.id}`,
-        expect.objectContaining({ method: "DELETE" })
+        `/solicitudes/${solicitudPublicadaSinAsignar.id}/cancelar`,
+        expect.objectContaining({ method: "PATCH" })
+      );
+    });
+    await waitFor(() => {
+      expect(useSolicitudesStore.getState().solicitudes).toHaveLength(0);
+    });
+  });
+
+  it("muestra el botón Cancelar también en ejecucion (con aviso de dinero)", async () => {
+    const enEjecucion: Solicitud = {
+      ...solicitudPublicadaSinAsignar,
+      id: "sol-ejec-1",
+      estado: "ejecucion",
+      trabajadorAsignado: "trabajador1",
+    };
+    mockApi([enEjecucion]);
+    useSolicitudesStore.setState({ solicitudes: [enEjecucion] });
+
+    renderDashboard();
+
+    fireEvent.click(await screen.findByRole("button", { name: /cancelar solicitud/i }));
+    expect(await screen.findByText(/no hay reembolso\s+automático/i)).toBeInTheDocument();
+  });
+
+  it("reemplaza la solicitud cuando el backend responde 200 con estado cancelado", async () => {
+    const enEjecucion: Solicitud = {
+      ...solicitudPublicadaSinAsignar,
+      id: "sol-ejec-2",
+      estado: "ejecucion",
+      trabajadorAsignado: "trabajador1",
+    };
+    const cancelada: Solicitud = {
+      ...enEjecucion,
+      estado: "cancelado",
+      canceladaRol: "cliente",
+      canceladaPor: "cliente1",
+      motivoCancelacion: "ya_no_necesito",
+    };
+    mockApi([enEjecucion], (path, o) =>
+      o?.method === "PATCH" && path.endsWith("/cancelar") ? cancelada : undefined
+    );
+    useSolicitudesStore.setState({ solicitudes: [enEjecucion] });
+
+    renderDashboard();
+
+    fireEvent.click(await screen.findByRole("button", { name: /cancelar solicitud/i }));
+    fireEvent.click(await screen.findByRole("radio", { name: /ya no necesito el servicio/i }));
+    fireEvent.click(screen.getByRole("button", { name: /confirmar cancelación/i }));
+
+    await waitFor(() => {
+      expect(useSolicitudesStore.getState().solicitudes[0].estado).toBe("cancelado");
+    });
+  });
+
+  it("una solicitud cancelada es de solo lectura: muestra motivo y no ofrece Cancelar", async () => {
+    const cancelada: Solicitud = {
+      ...solicitudPublicadaSinAsignar,
+      id: "sol-canc-1",
+      estado: "cancelado",
+      canceladaRol: "cliente",
+      canceladaPor: "cliente1",
+      motivoCancelacion: "ya_no_necesito",
+    };
+    mockApi([cancelada]);
+    useSolicitudesStore.setState({ solicitudes: [cancelada] });
+
+    renderDashboard();
+
+    expect(await screen.findByTestId("datos-cancelacion")).toHaveTextContent(/el cliente/i);
+    await waitFor(() =>
+      expect(screen.getByTestId("datos-cancelacion")).toHaveTextContent(
+        /ya no necesito el servicio/i
+      )
+    );
+    expect(screen.queryByRole("button", { name: /cancelar solicitud/i })).not.toBeInTheDocument();
+  });
+
+  it("no muestra Cancelar en revision", async () => {
+    const enRevision: Solicitud = {
+      ...solicitudPublicadaSinAsignar,
+      id: "sol-rev-1",
+      estado: "revision",
+      trabajadorAsignado: "trabajador1",
+    };
+    mockApi([enRevision]);
+    useSolicitudesStore.setState({ solicitudes: [enRevision] });
+
+    renderDashboard();
+
+    await screen.findAllByText(enRevision.descripcion);
+    expect(screen.queryByRole("button", { name: /cancelar solicitud/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("Dashboard - abandonar trabajo (trabajador asignado)", () => {
+  const enEjecucion: Solicitud = {
+    ...solicitudPublicadaSinAsignar,
+    id: "sol-aband-1",
+    estado: "ejecucion",
+    trabajadorAsignado: "trabajador1",
+  };
+
+  beforeEach(() => {
+    mockedApiFetch.mockReset();
+    loguear("trabajador", "trabajador1");
+    useNotificacionesStore.setState({ items: [], noLeidas: 0 });
+    useSolicitudesStore.setState({ solicitudes: [], loading: false, motivosCancelacion: null });
+  });
+
+  it("muestra Abandonar trabajo en ejecucion y llama a /abandonar", async () => {
+    const republicada: Solicitud = { ...enEjecucion, estado: "publicado", trabajadorAsignado: undefined };
+    mockApi([enEjecucion], (path, o) =>
+      o?.method === "PATCH" && path.endsWith("/abandonar") ? republicada : undefined
+    );
+    useSolicitudesStore.setState({ solicitudes: [enEjecucion] });
+
+    renderDashboard();
+
+    fireEvent.click(await screen.findByRole("button", { name: /abandonar trabajo/i }));
+    expect(await screen.findByText(/vuelve a publicarse/i)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("radio", { name: /no tengo disponibilidad/i }));
+    fireEvent.click(screen.getByRole("button", { name: /confirmar abandono/i }));
+
+    await waitFor(() => {
+      expect(mockedApiFetch).toHaveBeenCalledWith(
+        `/solicitudes/${enEjecucion.id}/abandonar`,
+        expect.objectContaining({
+          method: "PATCH",
+          body: { motivo: "sin_disponibilidad", detalle: undefined },
+        })
       );
     });
   });
 
-  it("no muestra el botón de eliminar cuando ya hay un trabajador asignado", async () => {
-    const solicitudAsignada: Solicitud = {
-      ...solicitudPublicadaSinAsignar,
-      id: "sol-asignada-1",
-      estado: "ejecucion",
-      trabajadorAsignado: "trabajador1",
-    };
-    mockedApiFetch.mockImplementation(async (path: string) => {
-      if (path === "/solicitudes") return [solicitudAsignada];
-      if (path === "/notificaciones") return [];
-      if (path === "/mensajes/conversaciones") return [];
-      return {};
-    });
-    useSolicitudesStore.setState({ solicitudes: [solicitudAsignada], loading: false });
+  it("no muestra Abandonar trabajo en corrigiendo", async () => {
+    const corrigiendo: Solicitud = { ...enEjecucion, id: "sol-corr", estado: "corrigiendo" };
+    mockApi([corrigiendo]);
+    useSolicitudesStore.setState({ solicitudes: [corrigiendo] });
 
     renderDashboard();
 
-    await screen.findAllByText(solicitudAsignada.descripcion);
-    expect(
-      screen.queryByRole("button", { name: /eliminar solicitud/i })
-    ).not.toBeInTheDocument();
+    await screen.findAllByText(corrigiendo.descripcion);
+    expect(screen.queryByRole("button", { name: /abandonar trabajo/i })).not.toBeInTheDocument();
   });
 
-  it("no muestra el botón de eliminar cuando existe una oferta aceptada", async () => {
-    const solicitudConOfertaAceptada: Solicitud = {
+  it("una solicitud cancelada ajena no aparece en el feed del trabajador", async () => {
+    const ajena: Solicitud = {
       ...solicitudPublicadaSinAsignar,
-      id: "sol-oferta-aceptada-1",
-      ofertas: [
-        {
-          id: "oferta-1",
-          solicitudId: "sol-oferta-aceptada-1",
-          trabajadorUsername: "trabajador1",
-          nombre: "Trabajador Uno",
-          fotoUrl: "",
-          calificacion: 5,
-          trabajosCompletados: 3,
-          verificado: true,
-          precio: 150000,
-          tarifaServicioPorcentaje: 0,
-          tarifaServicio: 0,
-          totalCliente: 150000,
-          tiempoEstimadoDias: 3,
-          fechaInicio: "2026-10-01",
-          mensaje: "Puedo hacerlo",
-          estado: "aceptada",
-          createdAt: "2026-09-02T00:00:00.000Z",
-        },
-      ],
+      id: "sol-ajena",
+      descripcion: "Trabajo ajeno cancelado",
+      estado: "cancelado",
+      trabajadorAsignado: "otro",
     };
-    mockedApiFetch.mockImplementation(async (path: string) => {
-      if (path === "/solicitudes") return [solicitudConOfertaAceptada];
-      if (path === "/notificaciones") return [];
-      if (path === "/mensajes/conversaciones") return [];
-      return {};
-    });
-    useSolicitudesStore.setState({
-      solicitudes: [solicitudConOfertaAceptada],
-      loading: false,
-    });
+    mockApi([ajena]);
+    useSolicitudesStore.setState({ solicitudes: [ajena] });
 
     renderDashboard();
 
-    await screen.findAllByText(solicitudConOfertaAceptada.descripcion);
-    expect(
-      screen.queryByRole("button", { name: /eliminar solicitud/i })
-    ).not.toBeInTheDocument();
+    await waitFor(() => expect(mockedApiFetch).toHaveBeenCalledWith("/solicitudes", expect.anything()));
+    expect(screen.queryByText("Trabajo ajeno cancelado")).not.toBeInTheDocument();
   });
 });

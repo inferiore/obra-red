@@ -1,6 +1,6 @@
 # Spec: Cancelación de solicitud (cliente, trabajador asignado y admin) con conciliación manual y notificaciones
 
-**Status:** approved
+**Status:** implemented
 **Date:** 2026-12-22
 **Area:** both
 

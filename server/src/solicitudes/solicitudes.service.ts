@@ -6,8 +6,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { Solicitud } from './solicitud.entity';
+import { Oferta } from '../ofertas/oferta.entity';
+import { File } from '../files/files.entity';
+import { JwtPayload } from '../auth/jwt-payload.interface';
+import { CancelarSolicitudDto } from './dto/cancelar-solicitud.dto';
+import { MOTIVOS_CANCELACION, validarMotivo } from './motivos-cancelacion';
 import { CreateSolicitudDto } from './dto/create-solicitud.dto';
 import { UpdateSolicitudDto } from './dto/update-solicitud.dto';
 import { SubirEvidenciasDto } from './dto/subir-evidencias.dto';
@@ -60,6 +65,7 @@ export class SolicitudesService {
     private readonly notificacionesService: NotificacionesService,
     private readonly usersService: UsersService,
     private readonly pagosService: PagosService,
+    private readonly dataSource: DataSource,
   ) {}
 
   private async notificar(
@@ -87,10 +93,10 @@ export class SolicitudesService {
     }
   }
 
-  async findAll(): Promise<SolicitudConOfertas[]> {
+  async findAll(user: JwtPayload): Promise<SolicitudConOfertas[]> {
     // El listado no trae evidencias ni fotos (pueden pesar varios MB en base64
     // por solicitud) — esas solo se piden al abrir el detalle de una en concreto.
-    const solicitudes = await this.repo.find({
+    const todas = await this.repo.find({
       order: { createdAt: 'DESC' },
       select: [
         'id',
@@ -104,16 +110,48 @@ export class SolicitudesService {
         'trabajadorAsignado',
         'correcciones',
         'correccionesCount',
+        'canceladaPor',
+        'canceladaRol',
+        'canceladaAt',
+        'motivoCancelacion',
+        'motivoCancelacionDetalle',
         'createdAt',
       ],
     });
+    // Una solicitud cancelada solo la ven sus partes y el admin: para los
+    // demás trabajadores no es un trabajo disponible ni les incumbe.
+    const solicitudes = todas.filter(
+      (s) =>
+        !(
+          s.estado === 'cancelado' &&
+          user.role === 'trabajador' &&
+          s.trabajadorAsignado !== user.username
+        ),
+    );
+    // Ofertas `abandonada` y marca `abandonoPrevio`: solo para el admin y el
+    // cliente dueño de cada solicitud.
+    const privilegiadas = new Set(
+      solicitudes
+        .filter(
+          (s) =>
+            user.role === 'admin' ||
+            (user.role === 'cliente' && s.clienteUsername === user.username),
+        )
+        .map((s) => s.id),
+    );
     const ofertasPorSolicitud = await this.ofertasService.findBySolicitudIds(
       solicitudes.map((s) => s.id),
+      privilegiadas,
     );
     return solicitudes.map((s) => ({
       ...s,
       ofertas: ofertasPorSolicitud.get(s.id) ?? [],
     }));
+  }
+
+  // Lista cerrada de motivos por rol (fuente única: motivos-cancelacion.ts).
+  motivosCancelacion() {
+    return MOTIVOS_CANCELACION;
   }
 
   async findOne(id: string): Promise<Solicitud> {
@@ -218,23 +256,263 @@ export class SolicitudesService {
 
   async actualizar(id: string, dto: UpdateSolicitudDto): Promise<Solicitud> {
     const solicitud = await this.findOne(id);
+    if (solicitud.estado === 'cancelado') {
+      throw new ConflictException('Esta solicitud fue cancelada y es de solo lectura');
+    }
     const merge = this.repo.merge(solicitud, dto);
     return this.repo.save(merge);
   }
 
-  async eliminar(id: string, clienteUsername: string): Promise<void> {
+  // Borrado físico: solo `borrador` o `publicado` SIN ofertas, por el cliente
+  // dueño o un admin. Con ofertas el camino es PATCH /:id/cancelar.
+  async eliminar(id: string, user: JwtPayload): Promise<void> {
     const solicitud = await this.findOne(id);
-    if (solicitud.clienteUsername !== clienteUsername) {
+    if (user.role !== 'admin' && solicitud.clienteUsername !== user.username) {
       throw new ForbiddenException('No eres el dueño de esta solicitud');
+    }
+    if (solicitud.estado !== 'borrador' && solicitud.estado !== 'publicado') {
+      throw new ConflictException(
+        'Solo se pueden eliminar solicitudes en borrador o publicadas',
+      );
     }
     if (solicitud.trabajadorAsignado) {
       throw new ConflictException('Ya hay un trabajador asignado a esta solicitud');
     }
-    if (await this.ofertasService.existeAceptada(id)) {
-      throw new ConflictException('Ya existe una oferta aceptada para esta solicitud');
+    if ((await this.ofertasService.contarPorSolicitud(id)) > 0) {
+      throw new ConflictException(
+        'Esta solicitud tiene ofertas: usa cancelar en lugar de eliminar',
+      );
     }
-    await this.ofertasService.eliminarPorSolicitud(id);
     await this.repo.remove(solicitud);
+  }
+
+  // Cancelación según la matriz del spec (2026-12-22-cancelacion-solicitud §1).
+  // Devuelve null cuando la solicitud desaparece (borrado físico o soft delete,
+  // el controller responde 204) o la Solicitud en estado `cancelado` (200).
+  async cancelar(
+    id: string,
+    user: JwtPayload,
+    dto: CancelarSolicitudDto,
+  ): Promise<Solicitud | null> {
+    if (user.role !== 'cliente' && user.role !== 'admin') {
+      throw new ForbiddenException('No puedes cancelar esta solicitud');
+    }
+    const rol = user.role;
+    const motivo = validarMotivo(rol, dto.motivo, dto.detalle);
+
+    const resultado = await this.dataSource.transaction(async (manager) => {
+      const solicitud = await manager.findOne(Solicitud, { where: { id } });
+      if (!solicitud) throw new NotFoundException('Solicitud no encontrada');
+      if (rol === 'cliente' && solicitud.clienteUsername !== user.username) {
+        throw new ForbiddenException('No eres el dueño de esta solicitud');
+      }
+      if (
+        solicitud.estado === 'finalizado' ||
+        solicitud.estado === 'cancelado' ||
+        solicitud.estado === 'disputa'
+      ) {
+        throw new ConflictException(
+          solicitud.estado === 'disputa'
+            ? 'Una solicitud en disputa solo se cierra resolviendo la disputa'
+            : 'Esta solicitud ya no se puede cancelar',
+        );
+      }
+      if (
+        rol === 'cliente' &&
+        (solicitud.estado === 'revision' || solicitud.estado === 'corrigiendo')
+      ) {
+        throw new ForbiddenException(
+          'Con el trabajo en revisión solo puedes aprobarlo, pedir una corrección o abrir una disputa',
+        );
+      }
+
+      const datosCancelacion = {
+        canceladaPor: user.username,
+        canceladaRol: rol,
+        canceladaAt: new Date(),
+        motivoCancelacion: motivo.codigo,
+        motivoCancelacionDetalle: motivo.detalle,
+      };
+
+      if (solicitud.estado === 'borrador' || solicitud.estado === 'publicado') {
+        const totalOfertas = await manager.count(Oferta, {
+          where: { solicitudId: id },
+        });
+        if (totalOfertas === 0) {
+          // Sin ofertas: mismo borrado físico que DELETE, sin notificar a nadie.
+          await manager.remove(solicitud);
+          return { tipo: 'fisico' as const };
+        }
+        const rechazadas = await this.ofertasService.rechazarPendientes(manager, id);
+        const pagosMovidos =
+          await this.pagosService.moverAConciliacionPorCancelacion(manager, id);
+        await manager.update(Solicitud, { id }, datosCancelacion);
+        await manager.softDelete(Solicitud, { id });
+        return { tipo: 'soft' as const, solicitud, rechazadas, pagosMovidos };
+      }
+
+      // ejecucion / revision / corrigiendo: la solicitud queda `cancelado`
+      // (visible, solo lectura) y la oferta aceptada se queda aceptada.
+      const pagosMovidos = await this.pagosService.moverAConciliacionPorCancelacion(
+        manager,
+        id,
+      );
+      Object.assign(solicitud, datosCancelacion, { estado: 'cancelado' });
+      const guardada = await manager.save(solicitud);
+      return {
+        tipo: 'cancelado' as const,
+        solicitud: guardada,
+        rechazadas: [] as Oferta[],
+        pagosMovidos,
+      };
+    });
+
+    if (resultado.tipo === 'fisico') return null;
+
+    await this.notificarCancelacion(
+      resultado.solicitud,
+      user,
+      motivo.descripcion,
+      resultado.rechazadas,
+      resultado.pagosMovidos > 0,
+    );
+    return resultado.tipo === 'cancelado' ? resultado.solicitud : null;
+  }
+
+  private async notificarCancelacion(
+    solicitud: Solicitud,
+    actor: JwtPayload,
+    motivo: string,
+    rechazadas: Oferta[],
+    hayPagoEnConciliacion: boolean,
+  ): Promise<void> {
+    const quien = actor.role === 'admin' ? 'el equipo de ObraRed' : 'el cliente';
+    const notaPago = hayPagoEnConciliacion
+      ? ' El dinero del pago lo revisa el equipo de ObraRed a mano (sin reembolso automático).'
+      : '';
+
+    if (solicitud.trabajadorAsignado && solicitud.trabajadorAsignado !== actor.username) {
+      await this.notificar(
+        solicitud.trabajadorAsignado,
+        'solicitud_cancelada',
+        `La solicitud en la que trabajabas fue cancelada por ${quien}. Motivo: ${motivo}`,
+        solicitud.id,
+        'solicitud',
+        solicitud.id,
+      );
+    }
+    for (const oferta of rechazadas) {
+      if (oferta.trabajadorUsername === actor.username) continue;
+      await this.notificar(
+        oferta.trabajadorUsername,
+        'oferta_rechazada_por_cancelacion',
+        `Tu oferta fue rechazada porque la solicitud fue cancelada por ${quien}. Motivo: ${motivo}`,
+        solicitud.id,
+        'solicitud',
+        solicitud.id,
+      );
+    }
+    if (actor.role === 'admin' && solicitud.clienteUsername !== actor.username) {
+      await this.notificar(
+        solicitud.clienteUsername,
+        'solicitud_cancelada',
+        `Tu solicitud fue cancelada por el equipo de ObraRed. Motivo: ${motivo}.${notaPago}`,
+        solicitud.id,
+        'solicitud',
+        solicitud.id,
+      );
+    }
+    await this.notificacionesService.notificarAdmins(
+      'solicitud_cancelada_admin',
+      `Una solicitud fue cancelada por ${
+        actor.role === 'admin' ? `el admin ${actor.username}` : `el cliente ${actor.username}`
+      }. Motivo: ${motivo}.${hayPagoEnConciliacion ? ' Hay un pago pendiente de conciliación manual.' : ''}`,
+      solicitud.id,
+      'solicitud',
+      solicitud.id,
+      actor.username,
+    );
+  }
+
+  // Abandono por el trabajador asignado (solo en `ejecucion`): la solicitud
+  // vuelve a `publicado`, la oferta aceptada pasa a `abandonada`, sus
+  // evidencias se re-vinculan a esa oferta y el pago va a conciliación manual.
+  async abandonar(
+    id: string,
+    user: JwtPayload,
+    dto: CancelarSolicitudDto,
+  ): Promise<Solicitud> {
+    const motivo = validarMotivo('trabajador', dto.motivo, dto.detalle);
+
+    const { solicitud, pagosMovidos } = await this.dataSource.transaction(
+      async (manager) => {
+        const actual = await manager.findOne(Solicitud, { where: { id } });
+        if (!actual) throw new NotFoundException('Solicitud no encontrada');
+        if (actual.trabajadorAsignado !== user.username) {
+          throw new ForbiddenException('No estás asignado a este trabajo');
+        }
+        if (actual.estado !== 'ejecucion') {
+          throw new ConflictException('Solo puedes abandonar un trabajo en ejecución');
+        }
+
+        const oferta = await this.ofertasService.marcarAbandonada(manager, id, {
+          motivo: motivo.codigo,
+          detalle: motivo.detalle,
+          evidenciaNota: actual.evidenciaNota ?? null,
+        });
+        if (!oferta) {
+          throw new ConflictException(
+            'No se encontró la oferta aceptada de esta solicitud',
+          );
+        }
+        // Las fotos/videos del intento abandonado quedan como prueba para la
+        // conciliación, ligados a la oferta (no a la solicitud).
+        for (const etapa of ['antes', 'durante', 'despues']) {
+          await manager.update(
+            File,
+            { object: `evidencia-${etapa}`, objectId: id },
+            { object: `abandonada-${etapa}`, objectId: oferta.id },
+          );
+        }
+        const pagosMovidos = await this.pagosService.moverAConciliacionPorCancelacion(
+          manager,
+          id,
+        );
+
+        actual.estado = 'publicado';
+        actual.trabajadorAsignado = null;
+        actual.codigoVerificacion = null;
+        actual.correcciones = [];
+        actual.correccionesCount = 0;
+        actual.evidenciaNota = null;
+        const guardada = await manager.save(actual);
+        return { solicitud: guardada, pagosMovidos };
+      },
+    );
+
+    const notaPago =
+      pagosMovidos > 0
+        ? ' y tu pago queda en revisión del equipo de ObraRed (sin reembolso automático)'
+        : '';
+    await this.notificar(
+      solicitud.clienteUsername,
+      'solicitud_abandonada',
+      `El trabajador abandonó tu solicitud. Motivo: ${motivo.descripcion}. Tu solicitud volvió a publicarse${notaPago}.`,
+      solicitud.id,
+      'solicitud',
+      solicitud.id,
+    );
+    await this.notificacionesService.notificarAdmins(
+      'solicitud_abandonada_admin',
+      `El trabajador ${user.username} abandonó una solicitud. Motivo: ${motivo.descripcion}.${
+        pagosMovidos > 0 ? ' Hay un pago pendiente de conciliación manual.' : ''
+      }`,
+      solicitud.id,
+      'solicitud',
+      solicitud.id,
+      user.username,
+    );
+    return solicitud;
   }
 
   async subirEvidencias(

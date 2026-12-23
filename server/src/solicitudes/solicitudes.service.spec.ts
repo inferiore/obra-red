@@ -3,10 +3,15 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { SolicitudesService } from './solicitudes.service';
 import { Solicitud } from './solicitud.entity';
+import { Oferta } from '../ofertas/oferta.entity';
+import { File } from '../files/files.entity';
+import { JwtPayload } from '../auth/jwt-payload.interface';
 import { OfertasService } from '../ofertas/ofertas.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { UsersService } from '../users/users.service';
@@ -14,20 +19,32 @@ import { PagosService } from '../pagos/pagos.service';
 import { SolicitarCorreccionDto } from './dto/solicitar-correccion.dto';
 import { AbrirDisputaDto } from './dto/abrir-disputa.dto';
 
+const user = (role: JwtPayload['role'], username: string): JwtPayload => ({
+  sub: username,
+  username,
+  role,
+  name: username,
+});
+
 describe('SolicitudesService', () => {
   let service: SolicitudesService;
   let repo: { findOne: jest.Mock; save: jest.Mock; remove: jest.Mock };
-  let notificacionesService: { crear: jest.Mock };
+  let notificacionesService: { crear: jest.Mock; notificarAdmins: jest.Mock };
+  let dataSource: { transaction: jest.Mock };
   let ofertasService: {
     findBySolicitudIds: jest.Mock;
     existeAceptada: jest.Mock;
     eliminarPorSolicitud: jest.Mock;
+    contarPorSolicitud: jest.Mock;
+    rechazarPendientes: jest.Mock;
+    marcarAbandonada: jest.Mock;
   };
   let usersService: { findByUsername: jest.Mock };
   let pagosService: {
     findBySolicitud: jest.Mock;
     reembolsar: jest.Mock;
     marcarEstado: jest.Mock;
+    moverAConciliacionPorCancelacion: jest.Mock;
   };
 
   beforeEach(async () => {
@@ -36,17 +53,25 @@ describe('SolicitudesService', () => {
       save: jest.fn((data) => Promise.resolve(data)),
       remove: jest.fn((data) => Promise.resolve(data)),
     };
-    notificacionesService = { crear: jest.fn().mockResolvedValue(undefined) };
+    notificacionesService = {
+      crear: jest.fn().mockResolvedValue(undefined),
+      notificarAdmins: jest.fn().mockResolvedValue(undefined),
+    };
+    dataSource = { transaction: jest.fn() };
     ofertasService = {
       findBySolicitudIds: jest.fn(),
       existeAceptada: jest.fn().mockResolvedValue(false),
       eliminarPorSolicitud: jest.fn().mockResolvedValue(undefined),
+      contarPorSolicitud: jest.fn().mockResolvedValue(0),
+      rechazarPendientes: jest.fn().mockResolvedValue([]),
+      marcarAbandonada: jest.fn(),
     };
     usersService = { findByUsername: jest.fn().mockResolvedValue(null) };
     pagosService = {
       findBySolicitud: jest.fn().mockResolvedValue(null),
       reembolsar: jest.fn().mockResolvedValue(undefined),
       marcarEstado: jest.fn().mockResolvedValue(undefined),
+      moverAConciliacionPorCancelacion: jest.fn().mockResolvedValue(0),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -57,6 +82,7 @@ describe('SolicitudesService', () => {
         { provide: NotificacionesService, useValue: notificacionesService },
         { provide: UsersService, useValue: usersService },
         { provide: PagosService, useValue: pagosService },
+        { provide: DataSource, useValue: dataSource },
       ],
     }).compile();
 
@@ -804,76 +830,644 @@ describe('SolicitudesService', () => {
 
   describe('eliminar', () => {
     const id = 'solicitud-1';
+    const cliente = user('cliente', 'cliente1');
+    const base = (over: Record<string, any> = {}) => ({
+      id,
+      clienteUsername: 'cliente1',
+      estado: 'publicado',
+      trabajadorAsignado: undefined,
+      ...over,
+    });
 
-    it('elimina las ofertas de la solicitud y luego la solicitud si el dueño coincide y no hay trabajador asignado ni oferta aceptada', async () => {
-      const solicitud = {
-        id,
-        clienteUsername: 'cliente1',
-        estado: 'publicado',
-        trabajadorAsignado: undefined,
-      };
+    it('borra físicamente una solicitud publicada sin ofertas si el dueño coincide', async () => {
+      const solicitud = base();
       repo.findOne.mockResolvedValue(solicitud);
-      ofertasService.existeAceptada.mockResolvedValue(false);
 
-      await service.eliminar(id, 'cliente1');
+      await service.eliminar(id, cliente);
 
-      expect(ofertasService.existeAceptada).toHaveBeenCalledWith(id);
-      expect(ofertasService.eliminarPorSolicitud).toHaveBeenCalledWith(id);
+      expect(ofertasService.contarPorSolicitud).toHaveBeenCalledWith(id);
       expect(repo.remove).toHaveBeenCalledWith(solicitud);
     });
 
-    it('lanza ForbiddenException si quien pide eliminar no es el dueño de la solicitud', async () => {
-      repo.findOne.mockResolvedValue({
-        id,
-        clienteUsername: 'cliente1',
-        estado: 'publicado',
-        trabajadorAsignado: undefined,
-      });
+    it('permite eliminar un borrador', async () => {
+      repo.findOne.mockResolvedValue(base({ estado: 'borrador' }));
 
-      await expect(service.eliminar(id, 'otro-cliente')).rejects.toBeInstanceOf(
+      await service.eliminar(id, cliente);
+
+      expect(repo.remove).toHaveBeenCalled();
+    });
+
+    it('el admin también puede eliminar una solicitud ajena sin ofertas', async () => {
+      repo.findOne.mockResolvedValue(base());
+
+      await service.eliminar(id, user('admin', 'admin1'));
+
+      expect(repo.remove).toHaveBeenCalled();
+    });
+
+    it('lanza ForbiddenException si quien pide eliminar no es el dueño de la solicitud', async () => {
+      repo.findOne.mockResolvedValue(base());
+
+      await expect(service.eliminar(id, user('cliente', 'otro-cliente'))).rejects.toBeInstanceOf(
         ForbiddenException,
       );
-      expect(ofertasService.eliminarPorSolicitud).not.toHaveBeenCalled();
       expect(repo.remove).not.toHaveBeenCalled();
     });
 
     it('lanza ConflictException si ya hay un trabajador asignado', async () => {
-      repo.findOne.mockResolvedValue({
-        id,
-        clienteUsername: 'cliente1',
-        estado: 'ejecucion',
-        trabajadorAsignado: 'trabajador1',
-      });
-
-      await expect(service.eliminar(id, 'cliente1')).rejects.toBeInstanceOf(
-        ConflictException,
+      repo.findOne.mockResolvedValue(
+        base({ estado: 'ejecucion', trabajadorAsignado: 'trabajador1' }),
       );
-      expect(ofertasService.eliminarPorSolicitud).not.toHaveBeenCalled();
+
+      await expect(service.eliminar(id, cliente)).rejects.toBeInstanceOf(ConflictException);
       expect(repo.remove).not.toHaveBeenCalled();
     });
 
-    it('lanza ConflictException si ya existe una oferta aceptada', async () => {
-      repo.findOne.mockResolvedValue({
-        id,
-        clienteUsername: 'cliente1',
-        estado: 'publicado',
-        trabajadorAsignado: undefined,
-      });
-      ofertasService.existeAceptada.mockResolvedValue(true);
+    it.each(['revision', 'corrigiendo', 'disputa', 'finalizado', 'cancelado'])(
+      'lanza ConflictException si el estado es %s',
+      async (estado) => {
+        repo.findOne.mockResolvedValue(base({ estado }));
 
-      await expect(service.eliminar(id, 'cliente1')).rejects.toBeInstanceOf(
+        await expect(service.eliminar(id, cliente)).rejects.toBeInstanceOf(ConflictException);
+        expect(repo.remove).not.toHaveBeenCalled();
+      },
+    );
+
+    it('lanza ConflictException si la solicitud tiene ofertas (de cualquier estado), también para el admin', async () => {
+      repo.findOne.mockResolvedValue(base());
+      ofertasService.contarPorSolicitud.mockResolvedValue(2);
+
+      await expect(service.eliminar(id, cliente)).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.eliminar(id, user('admin', 'a'))).rejects.toBeInstanceOf(
         ConflictException,
       );
-      expect(ofertasService.eliminarPorSolicitud).not.toHaveBeenCalled();
       expect(repo.remove).not.toHaveBeenCalled();
+      expect(ofertasService.eliminarPorSolicitud).not.toHaveBeenCalled();
     });
 
     it('lanza NotFoundException si la solicitud no existe', async () => {
       repo.findOne.mockResolvedValue(null);
 
-      await expect(service.eliminar(id, 'cliente1')).rejects.toBeInstanceOf(
-        NotFoundException,
+      await expect(service.eliminar(id, cliente)).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('actualizar', () => {
+    it('lanza ConflictException si la solicitud está cancelada, sin guardar', async () => {
+      repo.findOne.mockResolvedValue({ id: 's', estado: 'cancelado' });
+
+      await expect(service.actualizar('s', {} as any)).rejects.toBeInstanceOf(ConflictException);
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('guardas de solo lectura sobre una solicitud cancelada', () => {
+    const cancelada = { id: 's', clienteUsername: 'cliente1', trabajadorAsignado: 'trabajador1', estado: 'cancelado' };
+    beforeEach(() => repo.findOne.mockResolvedValue({ ...cancelada }));
+
+    it.each([
+      ['publicar', () => service.publicar('s', 'cliente1')],
+      ['aprobar', () => service.aprobar('s', 'cliente1')],
+      ['subirEvidencias', () => service.subirEvidencias('s', { nota: 'x' } as any, 'trabajador1')],
+      ['subirEvidenciaDisputa', () => service.subirEvidenciaDisputa('s', 'cliente1')],
+      ['solicitarCorreccion', () => service.solicitarCorreccion('s', { comentario: 'x' } as any, 'cliente1')],
+      ['abrirDisputa', () => service.abrirDisputa('s', { comentario: 'x' } as any, 'trabajador1')],
+      ['resolverDisputa', () => service.resolverDisputa('s', 'reanudar')],
+    ])('%s responde 409 sin guardar', async (_n, fn) => {
+      await expect(fn()).rejects.toBeInstanceOf(ConflictException);
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('findAll (visibilidad)', () => {
+    const lista = [
+      { id: 's1', clienteUsername: 'cliente1', estado: 'publicado' },
+      { id: 's2', clienteUsername: 'cliente2', estado: 'publicado' },
+      { id: 's3', clienteUsername: 'cliente2', estado: 'cancelado', trabajadorAsignado: 'trabajador1' },
+    ];
+    beforeEach(() => {
+      (repo as any).find = jest.fn().mockResolvedValue(lista);
+      ofertasService.findBySolicitudIds.mockResolvedValue(new Map());
+    });
+
+    it('el cliente es privilegiado solo en sus solicitudes', async () => {
+      await service.findAll(user('cliente', 'cliente1'));
+
+      const privilegiadas = ofertasService.findBySolicitudIds.mock.calls[0][1] as Set<string>;
+      expect([...privilegiadas]).toEqual(['s1']);
+    });
+
+    it('el admin es privilegiado en todas', async () => {
+      await service.findAll(user('admin', 'admin1'));
+
+      const privilegiadas = ofertasService.findBySolicitudIds.mock.calls[0][1] as Set<string>;
+      expect([...privilegiadas].sort()).toEqual(['s1', 's2', 's3']);
+    });
+
+    it('un trabajador no es privilegiado en ninguna', async () => {
+      await service.findAll(user('trabajador', 'trabajador1'));
+
+      const privilegiadas = ofertasService.findBySolicitudIds.mock.calls[0][1] as Set<string>;
+      expect(privilegiadas.size).toBe(0);
+    });
+
+    it('una solicitud cancelada solo la ve el trabajador asignado (no otros trabajadores)', async () => {
+      const asignado = await service.findAll(user('trabajador', 'trabajador1'));
+      const otro = await service.findAll(user('trabajador', 'trabajador2'));
+
+      expect(asignado.map((s) => s.id)).toContain('s3');
+      expect(otro.map((s) => s.id)).not.toContain('s3');
+    });
+  });
+
+  describe('motivosCancelacion', () => {
+    it('expone la lista cerrada por rol con códigos y textos', () => {
+      const m = service.motivosCancelacion();
+
+      expect(Object.keys(m).sort()).toEqual(['admin', 'cliente', 'trabajador']);
+      expect(m.cliente).toContainEqual({ codigo: 'ya_no_necesito', texto: 'Ya no necesito el servicio' });
+      expect(m.trabajador.map((x) => x.codigo)).toContain('sin_disponibilidad');
+      expect(m.admin.map((x) => x.codigo)).toContain('problema_de_pago');
+    });
+  });
+
+  describe('cancelar', () => {
+    const id = 'solicitud-1';
+    const cliente = user('cliente', 'cliente1');
+    const admin = user('admin', 'admin1');
+    const dto = { motivo: 'ya_no_necesito' };
+    const dtoAdmin = { motivo: 'duplicada_o_prueba' };
+
+    const mkSolicitud = (over: Record<string, any> = {}) => ({
+      id,
+      clienteUsername: 'cliente1',
+      estado: 'publicado',
+      trabajadorAsignado: null,
+      ...over,
+    });
+    const mkManager = (solicitud: any, totalOfertas = 0) => {
+      const manager = {
+        findOne: jest.fn((entity) =>
+          Promise.resolve(entity === Solicitud ? solicitud : null),
+        ),
+        count: jest.fn().mockResolvedValue(totalOfertas),
+        remove: jest.fn().mockResolvedValue(undefined),
+        update: jest.fn().mockResolvedValue(undefined),
+        softDelete: jest.fn().mockResolvedValue(undefined),
+        save: jest.fn((d) => Promise.resolve(d)),
+      };
+      dataSource.transaction.mockImplementation((cb) => cb(manager));
+      return manager;
+    };
+
+    describe('validación del motivo (400)', () => {
+      it('motivo que no es de la lista del rol', async () => {
+        mkManager(mkSolicitud());
+
+        await expect(
+          service.cancelar(id, cliente, { motivo: 'sin_disponibilidad' }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        await expect(
+          service.cancelar(id, admin, { motivo: 'ya_no_necesito' }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(dataSource.transaction).not.toHaveBeenCalled();
+      });
+
+      it('"otro" sin detalle (o solo espacios) es 400; con detalle pasa', async () => {
+        const manager = mkSolicitud();
+        mkManager(manager);
+
+        await expect(service.cancelar(id, cliente, { motivo: 'otro' })).rejects.toBeInstanceOf(
+          BadRequestException,
+        );
+        await expect(
+          service.cancelar(id, cliente, { motivo: 'otro', detalle: '   ' }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        await expect(
+          service.cancelar(id, cliente, { motivo: 'otro', detalle: 'porque sí' }),
+        ).resolves.toBeNull();
+      });
+
+      it('un trabajador no puede usar cancelar (403; para eso está abandonar)', async () => {
+        await expect(
+          service.cancelar(id, user('trabajador', 't'), { motivo: 'sin_disponibilidad' }),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+      });
+    });
+
+    describe('errores de acceso y estado', () => {
+      it('404 si no existe o ya tiene soft delete', async () => {
+        mkManager(null);
+
+        await expect(service.cancelar(id, cliente, dto)).rejects.toBeInstanceOf(NotFoundException);
+      });
+
+      it('403 si el cliente no es el dueño; el admin puede sobre una ajena', async () => {
+        mkManager(mkSolicitud({ clienteUsername: 'otro' }));
+
+        await expect(service.cancelar(id, cliente, dto)).rejects.toBeInstanceOf(ForbiddenException);
+        await expect(service.cancelar(id, admin, dtoAdmin)).resolves.toBeNull();
+      });
+
+      it.each(['revision', 'corrigiendo'])('403 al cliente en %s (solo admin)', async (estado) => {
+        const manager = mkManager(mkSolicitud({ estado, trabajadorAsignado: 't1' }));
+
+        await expect(service.cancelar(id, cliente, dto)).rejects.toBeInstanceOf(ForbiddenException);
+        expect(manager.save).not.toHaveBeenCalled();
+        expect(pagosService.moverAConciliacionPorCancelacion).not.toHaveBeenCalled();
+      });
+
+      it.each(['finalizado', 'cancelado', 'disputa'])('409 en %s para cliente y admin', async (estado) => {
+        const manager = mkManager(mkSolicitud({ estado, trabajadorAsignado: 't1' }));
+
+        await expect(service.cancelar(id, cliente, dto)).rejects.toBeInstanceOf(ConflictException);
+        await expect(service.cancelar(id, admin, dtoAdmin)).rejects.toBeInstanceOf(ConflictException);
+        expect(manager.save).not.toHaveBeenCalled();
+        expect(manager.remove).not.toHaveBeenCalled();
+        expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('borrado físico (borrador / publicado sin ofertas)', () => {
+      it.each(['borrador', 'publicado'])('%s sin ofertas: remove, devuelve null, no notifica a nadie', async (estado) => {
+        const solicitud = mkSolicitud({ estado });
+        const manager = mkManager(solicitud, 0);
+
+        await expect(service.cancelar(id, cliente, dto)).resolves.toBeNull();
+
+        expect(manager.remove).toHaveBeenCalledWith(solicitud);
+        expect(manager.softDelete).not.toHaveBeenCalled();
+        expect(manager.update).not.toHaveBeenCalled();
+        expect(notificacionesService.crear).not.toHaveBeenCalled();
+        expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+      });
+
+      it('el admin sobre una publicada sin ofertas también borra físico sin notificar', async () => {
+        const manager = mkManager(mkSolicitud(), 0);
+
+        await expect(service.cancelar(id, admin, dtoAdmin)).resolves.toBeNull();
+
+        expect(manager.remove).toHaveBeenCalled();
+        expect(notificacionesService.crear).not.toHaveBeenCalled();
+        expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('soft delete (publicado con ofertas)', () => {
+      const rechazadas = [
+        { id: 'o1', trabajadorUsername: 'trab-a' },
+        { id: 'o2', trabajadorUsername: 'trab-b' },
+      ];
+
+      it('rechaza pendientes, guarda datos de cancelación, soft delete, devuelve null (204) y notifica', async () => {
+        const manager = mkManager(mkSolicitud(), 3);
+        ofertasService.rechazarPendientes.mockResolvedValue(rechazadas);
+
+        await expect(service.cancelar(id, cliente, dto)).resolves.toBeNull();
+
+        expect(ofertasService.rechazarPendientes).toHaveBeenCalledWith(manager, id);
+        expect(pagosService.moverAConciliacionPorCancelacion).toHaveBeenCalledWith(manager, id);
+        expect(manager.update).toHaveBeenCalledWith(
+          Solicitud,
+          { id },
+          expect.objectContaining({
+            canceladaPor: 'cliente1',
+            canceladaRol: 'cliente',
+            canceladaAt: expect.any(Date),
+            motivoCancelacion: 'ya_no_necesito',
+            motivoCancelacionDetalle: null,
+          }),
+        );
+        expect(manager.softDelete).toHaveBeenCalledWith(Solicitud, { id });
+        expect(manager.remove).not.toHaveBeenCalled();
+        // Notificaciones: cada trabajador con oferta rechazada con el motivo + todos los admins.
+        expect(notificacionesService.crear).toHaveBeenCalledWith(
+          'trab-a',
+          'oferta_rechazada_por_cancelacion',
+          expect.stringContaining('Ya no necesito el servicio'),
+          id,
+          'solicitud',
+          id,
+        );
+        expect(notificacionesService.crear).toHaveBeenCalledWith(
+          'trab-b',
+          'oferta_rechazada_por_cancelacion',
+          expect.any(String),
+          id,
+          'solicitud',
+          id,
+        );
+        expect(notificacionesService.crear).toHaveBeenCalledTimes(2);
+        expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
+          'solicitud_cancelada_admin',
+          expect.stringContaining('Ya no necesito el servicio'),
+          id,
+          'solicitud',
+          id,
+          'cliente1',
+        );
+      });
+
+      it('pago en curso -> manual: lo refleja en el aviso a admins', async () => {
+        mkManager(mkSolicitud(), 1);
+        pagosService.moverAConciliacionPorCancelacion.mockResolvedValue(1);
+
+        await service.cancelar(id, cliente, dto);
+
+        expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
+          'solicitud_cancelada_admin',
+          expect.stringContaining('conciliación manual'),
+          id,
+          'solicitud',
+          id,
+          'cliente1',
+        );
+      });
+
+      it('el motivo "otro" con detalle viaja en el texto y se guarda el detalle', async () => {
+        const manager = mkManager(mkSolicitud(), 1);
+        ofertasService.rechazarPendientes.mockResolvedValue(rechazadas);
+
+        await service.cancelar(id, cliente, { motivo: 'otro', detalle: 'me mudo de casa' });
+
+        expect(manager.update).toHaveBeenCalledWith(
+          Solicitud,
+          { id },
+          expect.objectContaining({ motivoCancelacion: 'otro', motivoCancelacionDetalle: 'me mudo de casa' }),
+        );
+        expect(notificacionesService.crear).toHaveBeenCalledWith(
+          'trab-a',
+          'oferta_rechazada_por_cancelacion',
+          expect.stringContaining('me mudo de casa'),
+          id,
+          'solicitud',
+          id,
+        );
+      });
+
+      it('si canceló un admin, el cliente también es notificado (con aviso del dinero si hubo pago) y el admin ejecutor no', async () => {
+        mkManager(mkSolicitud(), 1);
+        pagosService.moverAConciliacionPorCancelacion.mockResolvedValue(1);
+
+        await service.cancelar(id, admin, dtoAdmin);
+
+        expect(notificacionesService.crear).toHaveBeenCalledWith(
+          'cliente1',
+          'solicitud_cancelada',
+          expect.stringMatching(/Solicitud duplicada o de prueba[\s\S]*sin reembolso automático/),
+          id,
+          'solicitud',
+          id,
+        );
+        expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
+          'solicitud_cancelada_admin',
+          expect.any(String),
+          id,
+          'solicitud',
+          id,
+          'admin1',
+        );
+      });
+
+      it('un fallo al notificar no tumba la cancelación', async () => {
+        mkManager(mkSolicitud(), 1);
+        ofertasService.rechazarPendientes.mockResolvedValue(rechazadas);
+        notificacionesService.crear.mockRejectedValue(new Error('boom'));
+
+        await expect(service.cancelar(id, cliente, dto)).resolves.toBeNull();
+      });
+    });
+
+    describe('estado cancelado (ejecucion / revision / corrigiendo)', () => {
+      it('cliente en ejecucion: queda cancelado (200), pago -> manual, oferta aceptada intacta, notifica trabajador y admins', async () => {
+        const manager = mkManager(mkSolicitud({ estado: 'ejecucion', trabajadorAsignado: 'trabajador1' }), 1);
+        pagosService.moverAConciliacionPorCancelacion.mockResolvedValue(1);
+
+        const r = await service.cancelar(id, cliente, { motivo: 'problema_con_trabajador', detalle: 'no llegó' });
+
+        expect(r).toMatchObject({
+          id,
+          estado: 'cancelado',
+          canceladaPor: 'cliente1',
+          canceladaRol: 'cliente',
+          motivoCancelacion: 'problema_con_trabajador',
+          motivoCancelacionDetalle: 'no llegó',
+          trabajadorAsignado: 'trabajador1',
+        });
+        expect(pagosService.moverAConciliacionPorCancelacion).toHaveBeenCalledWith(manager, id);
+        expect(ofertasService.rechazarPendientes).not.toHaveBeenCalled();
+        expect(manager.softDelete).not.toHaveBeenCalled();
+        expect(manager.remove).not.toHaveBeenCalled();
+        expect(notificacionesService.crear).toHaveBeenCalledWith(
+          'trabajador1',
+          'solicitud_cancelada',
+          expect.stringContaining('Tuve un problema con el trabajador'),
+          id,
+          'solicitud',
+          id,
+        );
+        expect(notificacionesService.crear).toHaveBeenCalledTimes(1); // el cliente ejecutor no se notifica
+        expect(notificacionesService.notificarAdmins).toHaveBeenCalledTimes(1);
+      });
+
+      it('admin en ejecucion: cliente y trabajador son notificados, no el admin ejecutor', async () => {
+        mkManager(mkSolicitud({ estado: 'ejecucion', trabajadorAsignado: 'trabajador1' }), 1);
+
+        const r = await service.cancelar(id, admin, dtoAdmin);
+
+        expect(r).toMatchObject({ estado: 'cancelado', canceladaRol: 'admin', canceladaPor: 'admin1' });
+        const destinatarios = notificacionesService.crear.mock.calls.map((c) => c[0]).sort();
+        expect(destinatarios).toEqual(['cliente1', 'trabajador1']);
+        expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
+          'solicitud_cancelada_admin',
+          expect.any(String),
+          id,
+          'solicitud',
+          id,
+          'admin1',
+        );
+      });
+
+      it.each(['revision', 'corrigiendo'])('admin en %s: cancelado, pago manual', async (estado) => {
+        mkManager(mkSolicitud({ estado, trabajadorAsignado: 'trabajador1' }), 1);
+        pagosService.moverAConciliacionPorCancelacion.mockResolvedValue(1);
+
+        const r = await service.cancelar(id, admin, dtoAdmin);
+
+        expect(r).toMatchObject({ estado: 'cancelado' });
+        expect(pagosService.moverAConciliacionPorCancelacion).toHaveBeenCalled();
+      });
+
+      it('admin en revision sin pago (filas viejas): cancelado sin tocar pago', async () => {
+        mkManager(mkSolicitud({ estado: 'revision', trabajadorAsignado: 'trabajador1' }), 1);
+        pagosService.moverAConciliacionPorCancelacion.mockResolvedValue(0);
+
+        const r = await service.cancelar(id, admin, dtoAdmin);
+
+        expect(r).toMatchObject({ estado: 'cancelado' });
+        expect(notificacionesService.crear).toHaveBeenCalledWith(
+          'cliente1',
+          'solicitud_cancelada',
+          expect.not.stringContaining('reembolso'),
+          id,
+          'solicitud',
+          id,
+        );
+      });
+
+      it('nunca llama a reembolsar', async () => {
+        mkManager(mkSolicitud({ estado: 'ejecucion', trabajadorAsignado: 'trabajador1' }), 1);
+
+        await service.cancelar(id, cliente, dto);
+
+        expect(pagosService.reembolsar).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe('abandonar', () => {
+    const id = 'solicitud-1';
+    const trabajador = user('trabajador', 'trabajador1');
+    const dto = { motivo: 'sin_disponibilidad' };
+
+    const mkSolicitud = (over: Record<string, any> = {}) => ({
+      id,
+      clienteUsername: 'cliente1',
+      estado: 'ejecucion',
+      trabajadorAsignado: 'trabajador1',
+      codigoVerificacion: '1234',
+      correcciones: ['algo'],
+      correccionesCount: 1,
+      evidenciaNota: 'nota del trabajo',
+      ...over,
+    });
+    const mkManager = (solicitud: any) => {
+      const manager = {
+        findOne: jest.fn((entity) => Promise.resolve(entity === Solicitud ? solicitud : null)),
+        update: jest.fn().mockResolvedValue(undefined),
+        save: jest.fn((d) => Promise.resolve(d)),
+      };
+      dataSource.transaction.mockImplementation((cb) => cb(manager));
+      return manager;
+    };
+
+    it('vuelve a publicado, limpia trabajador/código/correcciones/nota y marca la oferta abandonada', async () => {
+      const manager = mkManager(mkSolicitud());
+      ofertasService.marcarAbandonada.mockResolvedValue({ id: 'oferta-acept' });
+      pagosService.moverAConciliacionPorCancelacion.mockResolvedValue(1);
+
+      const r = await service.abandonar(id, trabajador, { motivo: 'otro', detalle: 'me enfermé' });
+
+      expect(r).toMatchObject({
+        estado: 'publicado',
+        trabajadorAsignado: null,
+        codigoVerificacion: null,
+        correcciones: [],
+        correccionesCount: 0,
+        evidenciaNota: null,
+      });
+      expect(ofertasService.marcarAbandonada).toHaveBeenCalledWith(manager, id, {
+        motivo: 'otro',
+        detalle: 'me enfermé',
+        evidenciaNota: 'nota del trabajo',
+      });
+      expect(pagosService.moverAConciliacionPorCancelacion).toHaveBeenCalledWith(manager, id);
+      expect(manager.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-vincula los archivos de evidencia (antes/durante/despues) a la oferta abandonada conservando la etapa', async () => {
+      const manager = mkManager(mkSolicitud());
+      ofertasService.marcarAbandonada.mockResolvedValue({ id: 'oferta-acept' });
+
+      await service.abandonar(id, trabajador, dto);
+
+      for (const etapa of ['antes', 'durante', 'despues']) {
+        expect(manager.update).toHaveBeenCalledWith(
+          File,
+          { object: `evidencia-${etapa}`, objectId: id },
+          { object: `abandonada-${etapa}`, objectId: 'oferta-acept' },
+        );
+      }
+      expect(manager.update).toHaveBeenCalledTimes(3);
+    });
+
+    it('notifica al cliente (publicada de nuevo + dinero en revisión) y a los admins, no al trabajador', async () => {
+      mkManager(mkSolicitud());
+      ofertasService.marcarAbandonada.mockResolvedValue({ id: 'oferta-acept' });
+      pagosService.moverAConciliacionPorCancelacion.mockResolvedValue(1);
+
+      await service.abandonar(id, trabajador, dto);
+
+      expect(notificacionesService.crear).toHaveBeenCalledTimes(1);
+      expect(notificacionesService.crear).toHaveBeenCalledWith(
+        'cliente1',
+        'solicitud_abandonada',
+        expect.stringMatching(/No tengo disponibilidad[\s\S]*volvió a publicarse[\s\S]*revisión del equipo/),
+        id,
+        'solicitud',
+        id,
       );
+      expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
+        'solicitud_abandonada_admin',
+        expect.stringContaining('No tengo disponibilidad'),
+        id,
+        'solicitud',
+        id,
+        'trabajador1',
+      );
+    });
+
+    it('400 si el motivo no es de trabajador o "otro" sin detalle, sin abrir transacción', async () => {
+      await expect(
+        service.abandonar(id, trabajador, { motivo: 'ya_no_necesito' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.abandonar(id, trabajador, { motivo: 'otro' })).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('404 si no existe', async () => {
+      mkManager(null);
+
+      await expect(service.abandonar(id, trabajador, dto)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('403 si no es el trabajador asignado', async () => {
+      const manager = mkManager(mkSolicitud({ trabajadorAsignado: 'otro' }));
+
+      await expect(service.abandonar(id, trabajador, dto)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(manager.save).not.toHaveBeenCalled();
+    });
+
+    it.each(['publicado', 'revision', 'corrigiendo', 'disputa', 'finalizado', 'cancelado'])(
+      '409 si el estado es %s (solo ejecucion)',
+      async (estado) => {
+        const manager = mkManager(mkSolicitud({ estado }));
+
+        await expect(service.abandonar(id, trabajador, dto)).rejects.toBeInstanceOf(ConflictException);
+        expect(manager.save).not.toHaveBeenCalled();
+        expect(ofertasService.marcarAbandonada).not.toHaveBeenCalled();
+        expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+      },
+    );
+
+    it('409 si no hay oferta aceptada que abandonar (la transacción se revierte)', async () => {
+      const manager = mkManager(mkSolicitud());
+      ofertasService.marcarAbandonada.mockResolvedValue(null);
+
+      await expect(service.abandonar(id, trabajador, dto)).rejects.toBeInstanceOf(ConflictException);
+      expect(manager.save).not.toHaveBeenCalled();
+      expect(pagosService.moverAConciliacionPorCancelacion).not.toHaveBeenCalled();
+    });
+
+    it('nunca llama a reembolsar', async () => {
+      mkManager(mkSolicitud());
+      ofertasService.marcarAbandonada.mockResolvedValue({ id: 'o' });
+
+      await service.abandonar(id, trabajador, dto);
+
+      expect(pagosService.reembolsar).not.toHaveBeenCalled();
     });
   });
 });

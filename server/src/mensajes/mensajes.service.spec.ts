@@ -143,6 +143,29 @@ describe('MensajesService', () => {
       expect(mensajesRepo.save).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['cliente1', 'cliente'],
+      ['trabajador1', 'trabajador'],
+      ['admin1', 'admin'],
+    ])('lanza ConflictException (chat de solo lectura) si la solicitud está cancelada y escribe %s', async (username, role) => {
+      solicitudesRepo.findOne.mockResolvedValue({ ...solicitudBase, estado: 'cancelado' });
+
+      await expect(
+        service.crear('solicitud-1', 'hola', username, role as any),
+      ).rejects.toThrow(ConflictException);
+      expect(mensajesRepo.save).not.toHaveBeenCalled();
+      expect(notificacionesService.crear).not.toHaveBeenCalled();
+    });
+
+    it('la lectura del chat sigue permitida en una solicitud cancelada', async () => {
+      solicitudesRepo.findOne.mockResolvedValue({ ...solicitudBase, estado: 'cancelado' });
+      mensajesRepo.find.mockResolvedValue([]);
+
+      await expect(
+        service.findBySolicitud('solicitud-1', 'cliente1', 'cliente'),
+      ).resolves.toEqual([]);
+    });
+
     it('notifica al trabajador cuando el autor es el cliente', async () => {
       solicitudesRepo.findOne.mockResolvedValue(solicitudBase);
 

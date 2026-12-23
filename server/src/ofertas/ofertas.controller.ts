@@ -10,8 +10,11 @@ export class OfertasController {
   constructor(private readonly ofertasService: OfertasService) {}
 
   @Get()
-  findBySolicitud(@Query('solicitudId') solicitudId: string) {
-    return this.ofertasService.findBySolicitud(solicitudId);
+  findBySolicitud(
+    @Query('solicitudId') solicitudId: string,
+    @Req() req: { user: JwtPayload },
+  ) {
+    return this.ofertasService.findBySolicitud(solicitudId, req.user);
   }
 
   @Post()

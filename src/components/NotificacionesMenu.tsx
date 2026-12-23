@@ -14,6 +14,7 @@ import {
 import { useNotificacionesStore, type Notificacion } from "@/store/notificacionesStore";
 import { useSolicitudesStore } from "@/store/solicitudesStore";
 import { useAuthStore } from "@/store/authStore";
+import { ApiError } from "@/lib/apiClient";
 import { useToast } from "@/hooks/use-toast";
 import { OfertasDialog } from "@/components/OfertasDialog";
 import { SolicitudDetailDialog } from "@/components/SolicitudDetailDialog";
@@ -34,6 +35,11 @@ const resolverDialogTipo = (tipo: string, role?: UserRole): DialogTipo => {
     case "solicitud_en_ejecucion":
       return "progreso";
     case "solicitud_finalizada":
+    case "solicitud_cancelada":
+    case "oferta_rechazada_por_cancelacion":
+    case "solicitud_abandonada":
+    case "solicitud_cancelada_admin":
+    case "pago_solicitud_cancelada_admin":
       return "detalle";
     case "solicitud_en_disputa":
     case "disputa_resuelta":
@@ -42,6 +48,13 @@ const resolverDialogTipo = (tipo: string, role?: UserRole): DialogTipo => {
       return null;
   }
 };
+
+// Para el admin estas notificaciones llevan al detalle admin de la solicitud.
+const TIPOS_ADMIN_SOLICITUD = [
+  "solicitud_cancelada",
+  "solicitud_abandonada",
+  "pago_solicitud_cancelada_admin",
+];
 
 const TIPOS_ADMIN_PAGOS = ["pago_sin_confirmar_admin", "pago_conflicto_webhook_admin"];
 
@@ -76,6 +89,11 @@ export const NotificacionesMenu = () => {
 
     if (!n.solicitudId) return;
 
+    if (role === "admin" && TIPOS_ADMIN_SOLICITUD.includes(n.tipo)) {
+      navigate(`/admin/solicitudes/${n.solicitudId}`);
+      return;
+    }
+
     const tipo = resolverDialogTipo(n.tipo, role);
     if (!tipo) return;
 
@@ -97,9 +115,13 @@ export const NotificacionesMenu = () => {
       const resuelta = await fetchOne(n.solicitudId);
       setSolicitud(resuelta);
       setDialogTipo(tipo);
-    } catch {
+    } catch (e) {
+      // Una solicitud cancelada con soft delete responde 404.
       toast({
-        title: "No se pudo cargar la solicitud",
+        title:
+          e instanceof ApiError && e.status === 404
+            ? "Esta solicitud ya no está disponible"
+            : "No se pudo cargar la solicitud",
         variant: "destructive",
       });
     } finally {

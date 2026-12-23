@@ -8,7 +8,7 @@ import {
 } from 'typeorm';
 import { Solicitud } from '../solicitudes/solicitud.entity';
 
-export type OfertaEstado = 'pendiente' | 'aceptada' | 'rechazada';
+export type OfertaEstado = 'pendiente' | 'aceptada' | 'rechazada' | 'abandonada';
 
 @Entity('ofertas')
 export class Oferta {
@@ -44,6 +44,21 @@ export class Oferta {
 
   @Column({ type: 'varchar', default: 'pendiente' })
   estado: OfertaEstado;
+
+  // Datos del abandono (solo en ofertas `abandonada`). `evidenciaNota` es la
+  // nota de evidencias que el trabajador había dejado en la solicitud; los
+  // archivos se re-vinculan a esta oferta como object `abandonada-*`.
+  @Column({ type: 'varchar', nullable: true })
+  motivoAbandono?: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  motivoAbandonoDetalle?: string | null;
+
+  @Column({ type: 'datetime', nullable: true })
+  abandonadaAt?: Date | null;
+
+  @Column({ type: 'text', nullable: true })
+  evidenciaNota?: string | null;
 
   @CreateDateColumn()
   createdAt: Date;

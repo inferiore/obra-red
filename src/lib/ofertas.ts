@@ -1,6 +1,6 @@
 import type { Solicitud } from "@/types/solicitud";
 
-export type OfertaEstado = "pendiente" | "aceptada" | "rechazada";
+export type OfertaEstado = "pendiente" | "aceptada" | "rechazada" | "abandonada";
 
 export interface Oferta {
   id: string;
@@ -21,6 +21,13 @@ export interface Oferta {
   mensaje: string;
   estado: OfertaEstado;
   createdAt: string;
+  // El mismo trabajador ya abandonó esta solicitud antes (la marca la calcula el backend).
+  abandonoPrevio?: boolean;
+  // Solo en ofertas `abandonada` (las ven únicamente admin y cliente dueño).
+  motivoAbandono?: string;
+  motivoAbandonoDetalle?: string;
+  abandonadaAt?: string;
+  evidenciaNota?: string;
 }
 
 // Score: combina calificación, precio (menor es mejor vs presupuesto) y tiempo (menor es mejor)

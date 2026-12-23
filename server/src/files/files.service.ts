@@ -10,6 +10,7 @@ import { In, Repository } from 'typeorm';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Solicitud } from '../solicitudes/solicitud.entity';
+import { Oferta } from '../ofertas/oferta.entity';
 import { JwtPayload } from '../auth/jwt-payload.interface';
 import { POLITICA_FILES } from './files-policy';
 
@@ -21,6 +22,7 @@ export class FilesService {
     @InjectRepository(File) private readonly filesRepo: Repository<File>,
     @InjectRepository(Solicitud)
     private readonly solicitudesRepo: Repository<Solicitud>,
+    @InjectRepository(Oferta) private readonly ofertasRepo: Repository<Oferta>,
   ) {}
 
   async autorizar(
@@ -39,8 +41,12 @@ export class FilesService {
     if (!politica) throw new BadRequestException('Tipo de archivo desconocido');
     if (!objectId) throw new NotFoundException('Solicitud no encontrada');
 
+    const solicitudId = await politica.resolverSolicitudId(objectId, {
+      ofertasRepo: this.ofertasRepo,
+    });
+    if (!solicitudId) throw new NotFoundException('Solicitud no encontrada');
     const solicitud = await this.solicitudesRepo.findOne({
-      where: { id: politica.resolverSolicitudId(objectId) },
+      where: { id: solicitudId },
     });
     if (!solicitud) throw new NotFoundException('Solicitud no encontrada');
 

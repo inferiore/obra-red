@@ -106,6 +106,9 @@ export class MensajesService {
     const solicitud = await this.solicitudesRepo.findOne({ where: { id: solicitudId } });
     if (!solicitud) throw new NotFoundException('Solicitud no encontrada');
     this.guardAcceso(solicitud, username, role);
+    if (solicitud.estado === 'cancelado') {
+      throw new ConflictException('Esta solicitud fue cancelada y su chat es de solo lectura');
+    }
     if (solicitud.estado === 'finalizado') {
       throw new ConflictException('Esta solicitud ya finalizó y su chat es de solo lectura');
     }

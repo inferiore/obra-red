@@ -20,6 +20,10 @@ import { usePagosStore, type PagoDeSolicitudAdmin } from "@/store/pagosStore";
 import { useMensajesStore, type Mensaje } from "@/store/mensajesStore";
 import { useToast } from "@/hooks/use-toast";
 import { ApiError } from "@/lib/apiClient";
+import { CancelarSolicitudDialog } from "@/components/CancelarSolicitudDialog";
+import { DatosCancelacion } from "@/components/DatosCancelacion";
+import { IntentosAbandonados } from "@/components/IntentosAbandonados";
+import { hayPagoRetenido, puedeCancelarAdmin } from "@/lib/cancelacion";
 import { TIPOS_TRABAJO } from "@/types/solicitud";
 import type { Oferta } from "@/lib/ofertas";
 
@@ -40,6 +44,7 @@ const OFERTA_ESTADO_VARIANT: Record<Oferta["estado"], "default" | "secondary" | 
   aceptada: "default",
   pendiente: "secondary",
   rechazada: "outline",
+  abandonada: "outline",
 };
 
 const OfertaResumen = ({ oferta }: { oferta: Oferta }) => (
@@ -90,6 +95,7 @@ const AdminSolicitudDetail = () => {
   const [noEncontrada, setNoEncontrada] = useState(false);
   const [resolviendo, setResolviendo] = useState(false);
   const [chatAbierto, setChatAbierto] = useState(false);
+  const [cancelando, setCancelando] = useState(false);
 
   useEffect(() => {
     if (!id) return;
@@ -211,6 +217,8 @@ const AdminSolicitudDetail = () => {
                   </div>
                 </div>
 
+                <DatosCancelacion solicitud={solicitud} />
+
                 {pagoCargado && (
                   <div className="rounded-lg border p-4 space-y-1 text-sm" data-testid="pago-desglose">
                     <p className="text-sm font-semibold">Pago</p>
@@ -228,11 +236,26 @@ const AdminSolicitudDetail = () => {
                           <span>Total</span>
                           <span>{formatCOP(pago.monto)}</span>
                         </div>
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground">Estado del pago</span>
+                          <span data-testid="pago-estado">{pago.estado}</span>
+                        </div>
                       </>
                     ) : (
                       <p className="text-muted-foreground">Sin pago registrado</p>
                     )}
                   </div>
+                )}
+
+                {puedeCancelarAdmin(solicitud) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="text-destructive border-destructive/40"
+                    onClick={() => setCancelando(true)}
+                  >
+                    Cancelar solicitud
+                  </Button>
                 )}
 
                 {solicitud.estado === "disputa" && (
@@ -291,6 +314,26 @@ const AdminSolicitudDetail = () => {
                 )}
               </CardContent>
             </Card>
+
+            {ofertas.some((o) => o.estado === "abandonada") && (
+              <Card>
+                <CardContent className="pt-6">
+                  <IntentosAbandonados ofertas={ofertas} />
+                </CardContent>
+              </Card>
+            )}
+
+            <CancelarSolicitudDialog
+              solicitudId={solicitud.id}
+              open={cancelando}
+              onOpenChange={setCancelando}
+              modo="cancelar"
+              hayPago={hayPagoRetenido(solicitud)}
+              onCompletado={(resultado) => {
+                // 204: la solicitud desapareció de la lista (borrado/soft delete).
+                if (!resultado) navigate("/admin/solicitudes");
+              }}
+            />
 
             <Card>
               <CardHeader className="pb-3">

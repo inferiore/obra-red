@@ -176,4 +176,14 @@ describe("ChatSolicitudDialog", () => {
 
     expect(screen.getByPlaceholderText("Esta conversación ya finalizó")).toBeDisabled();
   });
+
+  it("en una solicitud cancelada oculta la caja de envío y deja solo el historial", async () => {
+    render(
+      <ChatSolicitudDialog solicitudId="sol-1" open onOpenChange={() => {}} estado="cancelado" />,
+    );
+    await flushPromises();
+
+    expect(screen.queryByPlaceholderText("Escribe un mensaje...")).not.toBeInTheDocument();
+    expect(screen.getByText(/ya no se pueden enviar mensajes/i)).toBeInTheDocument();
+  });
 });

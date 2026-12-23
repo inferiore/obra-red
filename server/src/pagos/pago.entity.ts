@@ -79,6 +79,12 @@ export class Pago {
   @Column({ type: 'varchar', nullable: true })
   conflictoWebhook?: string | null;
 
+  // Tipo de evento (SALE_APPROVED / SALE_REJECTED) de un webhook que llegó
+  // cuando la solicitud ya estaba cancelada o con soft delete. También es la
+  // guarda de idempotencia: si ya está seteado, no se vuelve a avisar a admins.
+  @Column({ type: 'varchar', nullable: true })
+  eventoWebhookTrasCancelacion?: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

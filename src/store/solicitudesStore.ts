@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import { apiFetch } from "@/lib/apiClient";
-import type { Solicitud, SolicitudEstado } from "@/types/solicitud";
+import type {
+  MotivosCancelacionPorRol,
+  Solicitud,
+  SolicitudEstado,
+} from "@/types/solicitud";
 import { useAuthStore } from "@/store/authStore";
 
 // Forma de lo que devuelve GET /files?object=&objectId= — ver
@@ -17,6 +21,7 @@ export interface ArchivoAdjunto {
 interface SolicitudesState {
   solicitudes: Solicitud[];
   loading: boolean;
+  motivosCancelacion: MotivosCancelacionPorRol | null;
   fetchAll: () => Promise<void>;
   fetchOne: (id: string) => Promise<Solicitud>;
   porUsuario: (username: string) => Solicitud[];
@@ -37,6 +42,12 @@ interface SolicitudesState {
   publicar: (id: string) => Promise<void>;
   aprobar: (id: string) => Promise<void>;
   eliminar: (id: string) => Promise<void>;
+  // Devuelve la solicitud en estado `cancelado` (200) o null si el backend la
+  // eliminó (204: borrado físico o soft delete) y se quitó de la lista.
+  cancelar: (id: string, motivo: string, detalle?: string) => Promise<Solicitud | null>;
+  // El trabajador asignado la abandona: vuelve a `publicado`.
+  abandonar: (id: string, motivo: string, detalle?: string) => Promise<Solicitud>;
+  fetchMotivosCancelacion: () => Promise<MotivosCancelacionPorRol>;
   actualizar?: (
     data: Omit<
       Solicitud,
@@ -67,9 +78,23 @@ interface SolicitudesState {
 
 const authToken = () => useAuthStore.getState().token;
 
+// /cancelar y /abandonar no devuelven `ofertas` (ni reflejan la oferta
+// abandonada): se recarga la lista sin activar `loading` para no parpadear.
+const refrescarEnSegundoPlano = (
+  set: (partial: Partial<SolicitudesState>) => void
+) => {
+  Promise.resolve()
+    .then(() => apiFetch<Solicitud[]>("/solicitudes", { token: authToken() }))
+    .then((solicitudes) => {
+      if (Array.isArray(solicitudes)) set({ solicitudes });
+    })
+    .catch(() => {});
+};
+
 export const useSolicitudesStore = create<SolicitudesState>()((set, get) => ({
   solicitudes: [],
   loading: false,
+  motivosCancelacion: null,
 
   fetchAll: async () => {
     set({ loading: true });
@@ -140,6 +165,53 @@ export const useSolicitudesStore = create<SolicitudesState>()((set, get) => ({
       solicitudes: state.solicitudes.filter((s) => s.id !== id),
     }));
   },
+
+  cancelar: async (id, motivo, detalle) => {
+    const resultado = await apiFetch<Solicitud | undefined>(
+      `/solicitudes/${id}/cancelar`,
+      { method: "PATCH", body: { motivo, detalle }, token: authToken() }
+    );
+    if (resultado) {
+      set((state) => ({
+        solicitudes: state.solicitudes.map((s) =>
+          s.id === id ? { ...resultado, ofertas: resultado.ofertas ?? s.ofertas } : s
+        ),
+      }));
+      refrescarEnSegundoPlano(set);
+      return resultado;
+    }
+    set((state) => ({
+      solicitudes: state.solicitudes.filter((s) => s.id !== id),
+    }));
+    return null;
+  },
+
+  abandonar: async (id, motivo, detalle) => {
+    const actualizada = await apiFetch<Solicitud>(
+      `/solicitudes/${id}/abandonar`,
+      { method: "PATCH", body: { motivo, detalle }, token: authToken() }
+    );
+    set((state) => ({
+      solicitudes: state.solicitudes.map((s) =>
+        s.id === id ? { ...actualizada, ofertas: actualizada.ofertas ?? s.ofertas } : s
+      ),
+    }));
+    refrescarEnSegundoPlano(set);
+    return actualizada;
+  },
+
+  // La lista es estática por sesión: se pide una sola vez y se cachea.
+  fetchMotivosCancelacion: async () => {
+    const cacheados = get().motivosCancelacion;
+    if (cacheados) return cacheados;
+    const motivos = await apiFetch<MotivosCancelacionPorRol>(
+      "/solicitudes/motivos-cancelacion",
+      { token: authToken() }
+    );
+    set({ motivosCancelacion: motivos });
+    return motivos;
+  },
+
   actualizar: async (data) => {
     const updated = await apiFetch<Solicitud>(`/solicitudes/${data.id}`, {
       method: "PATCH",

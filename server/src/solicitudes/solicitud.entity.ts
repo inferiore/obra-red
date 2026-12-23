@@ -25,7 +25,8 @@ export type SolicitudEstado =
   | 'revision'
   | 'corrigiendo'
   | 'disputa'
-  | 'finalizado';
+  | 'finalizado'
+  | 'cancelado';
 
 @Entity('solicitudes')
 export class Solicitud {
@@ -53,11 +54,11 @@ export class Solicitud {
   @Column({ type: 'varchar', default: 'borrador' })
   estado: SolicitudEstado;
 
-  @Column({ nullable: true })
-  trabajadorAsignado?: string;
+  @Column({ type: 'varchar', nullable: true })
+  trabajadorAsignado?: string | null;
 
   @Column({ type: 'text', nullable: true })
-  evidenciaNota?: string;
+  evidenciaNota?: string | null;
 
   @Column({ type: 'simple-json', default: '[]' })
   correcciones: string[];
@@ -69,7 +70,24 @@ export class Solicitud {
   resolucionDisputa?: 'trabajador' | 'cliente' | 'mitad';
 
   @Column({ type: 'varchar', nullable: true })
-  codigoVerificacion?: string;
+  codigoVerificacion?: string | null;
+
+  // Datos de cancelación: se llenan tanto en el soft delete como en el estado
+  // `cancelado` (quedan en la fila para auditoría).
+  @Column({ type: 'varchar', nullable: true })
+  canceladaPor?: string | null;
+
+  @Column({ type: 'varchar', nullable: true })
+  canceladaRol?: 'cliente' | 'trabajador' | 'admin' | null;
+
+  @Column({ type: 'datetime', nullable: true })
+  canceladaAt?: Date | null;
+
+  @Column({ type: 'varchar', nullable: true })
+  motivoCancelacion?: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  motivoCancelacionDetalle?: string | null;
 
   @CreateDateColumn()
   createdAt: Date;

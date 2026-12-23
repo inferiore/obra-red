@@ -226,4 +226,111 @@ describe("AdminSolicitudDetail", () => {
 
     expect(await screen.findByRole("button", { name: /ver conversación/i })).toBeInTheDocument();
   });
+
+  describe("cancelación", () => {
+    const MOTIVOS = {
+      cliente: [{ codigo: "otro", texto: "Otro (texto libre)" }],
+      trabajador: [{ codigo: "otro", texto: "Otro (texto libre)" }],
+      admin: [
+        { codigo: "problema_de_pago", texto: "Problema con el pago" },
+        { codigo: "otro", texto: "Otro (texto libre)" },
+      ],
+    };
+
+    const montar = (solicitud: Solicitud, ofertas: unknown[] = []) => {
+      mockedApiFetch.mockImplementation(async (path: string, options?: { method?: string }) => {
+        if (options?.method === "PATCH" && path === "/solicitudes/sol-1/cancelar") {
+          return { ...solicitud, estado: "cancelado", canceladaRol: "admin" };
+        }
+        if (path === "/solicitudes/motivos-cancelacion") return MOTIVOS;
+        if (path === "/pagos/admin/por-solicitud/sol-1") return pagoRespuesta;
+        if (path === "/solicitudes/sol-1") return solicitud;
+        if (path.startsWith("/ofertas")) return ofertas;
+        if (path.startsWith("/files")) return [];
+        if (path === "/solicitudes/sol-1/mensajes") return [];
+        return {};
+      });
+      useSolicitudesStore.setState({
+        solicitudes: [solicitud],
+        loading: false,
+        motivosCancelacion: null,
+      });
+    };
+
+    it("ofrece Cancelar en ejecucion y envía el motivo del admin", async () => {
+      const enEjecucion = { ...solicitudEnDisputa, estado: "ejecucion" as const };
+      montar(enEjecucion);
+      renderDetalle();
+
+      fireEvent.click(await screen.findByRole("button", { name: /^cancelar solicitud$/i }));
+      fireEvent.click(await screen.findByRole("radio", { name: /problema con el pago/i }));
+      fireEvent.click(screen.getByRole("button", { name: /confirmar cancelación/i }));
+
+      await waitFor(() => {
+        expect(mockedApiFetch).toHaveBeenCalledWith(
+          "/solicitudes/sol-1/cancelar",
+          expect.objectContaining({
+            method: "PATCH",
+            body: { motivo: "problema_de_pago", detalle: undefined },
+          })
+        );
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("datos-cancelacion")).toBeInTheDocument();
+      });
+    });
+
+    it("exige texto cuando el motivo es 'otro'", async () => {
+      montar({ ...solicitudEnDisputa, estado: "ejecucion" });
+      renderDetalle();
+
+      fireEvent.click(await screen.findByRole("button", { name: /^cancelar solicitud$/i }));
+      fireEvent.click(await screen.findByRole("radio", { name: /otro/i }));
+      expect(screen.getByRole("button", { name: /confirmar cancelación/i })).toBeDisabled();
+
+      fireEvent.change(screen.getByLabelText(/obligatorio/i), { target: { value: "Fraude" } });
+      expect(screen.getByRole("button", { name: /confirmar cancelación/i })).not.toBeDisabled();
+    });
+
+    it.each(["disputa", "finalizado", "cancelado"] as const)(
+      "oculta Cancelar en %s",
+      async (estado) => {
+        montar({ ...solicitudEnDisputa, estado });
+        renderDetalle();
+
+        await screen.findByText("Reparar tubería con fuga");
+        expect(screen.queryByRole("button", { name: /^cancelar solicitud$/i })).not.toBeInTheDocument();
+      }
+    );
+
+    it("muestra el estado del pago y los intentos abandonados con su motivo", async () => {
+      const ofertaAbandonada = {
+        id: "of-ab",
+        solicitudId: "sol-1",
+        trabajadorUsername: "trabajador1",
+        nombre: "Juan",
+        fotoUrl: "",
+        calificacion: 4,
+        trabajosCompletados: 1,
+        verificado: false,
+        precio: 100000,
+        tarifaServicioPorcentaje: 0,
+        tarifaServicio: 0,
+        totalCliente: 100000,
+        tiempoEstimadoDias: 1,
+        fechaInicio: null,
+        mensaje: "hola",
+        estado: "abandonada",
+        motivoAbandono: "otro",
+        motivoAbandonoDetalle: "Se me dañó el carro",
+        createdAt: "2026-09-02T00:00:00.000Z",
+      };
+      montar({ ...solicitudEnDisputa, estado: "publicado" }, [ofertaAbandonada]);
+      renderDetalle();
+
+      expect(await screen.findByTestId("pago-estado")).toHaveTextContent("retenido");
+      expect(await screen.findByText("Intento anterior abandonado")).toBeInTheDocument();
+      expect(screen.getByText(/se me dañó el carro/i)).toBeInTheDocument();
+    });
+  });
 });

@@ -32,7 +32,8 @@ export type SolicitudEstado =
   | "revision"
   | "corrigiendo"
   | "disputa"
-  | "finalizado";
+  | "finalizado"
+  | "cancelado";
 
 export type TipoTrabajo =
   | "albanileria"
@@ -86,7 +87,20 @@ export interface Solicitud {
   correcciones: string[];
   correccionesCount: number;
   createdAt: string;
+  // Datos de cancelación (solo cuando la solicitud quedó `cancelado`).
+  canceladaPor?: string;
+  canceladaRol?: UserRole;
+  canceladaAt?: string;
+  motivoCancelacion?: string;
+  motivoCancelacionDetalle?: string;
 }
+
+// Forma de GET /solicitudes/motivos-cancelacion (lista cerrada por rol).
+export interface MotivoCancelacion {
+  codigo: string;
+  texto: string;
+}
+export type MotivosCancelacionPorRol = Record<UserRole, MotivoCancelacion[]>;
 
 export const ESTADO_LABELS: Record<SolicitudEstado, string> = {
   borrador: "Borrador",
@@ -96,4 +110,5 @@ export const ESTADO_LABELS: Record<SolicitudEstado, string> = {
   corrigiendo: "Corrigiendo",
   disputa: "En disputa",
   finalizado: "Finalizado",
+  cancelado: "Cancelado",
 };

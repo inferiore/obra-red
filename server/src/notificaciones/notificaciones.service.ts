@@ -15,7 +15,7 @@ export class NotificacionesService {
     private readonly usersRepo: Repository<User>,
   ) {}
 
-  // Notifica a todos los usuarios con rol admin. Resiliente: cualquier error
+  // Notifica a todos los usuarios con rol admin (menos `excluirUsername`). Resiliente: cualquier error
   // (al buscar admins o al crear una notificación) se loguea y nunca se
   // propaga, para no romper el flujo de pagos que la invoca.
   async notificarAdmins(
@@ -24,6 +24,7 @@ export class NotificacionesService {
     solicitudId?: string,
     object?: string,
     objectId?: string,
+    excluirUsername?: string,
   ): Promise<void> {
     let admins: User[];
     try {
@@ -36,6 +37,8 @@ export class NotificacionesService {
       return;
     }
     for (const admin of admins) {
+      // Quien ejecuta la acción no recibe su propia notificación.
+      if (excluirUsername && admin.username === excluirUsername) continue;
       try {
         await this.crear(admin.username, tipo, mensaje, solicitudId, object, objectId);
       } catch (err) {

@@ -116,6 +116,17 @@ describe('NotificacionesService', () => {
       );
     });
 
+    it('no notifica al admin excluido (quien ejecuta la acción)', async () => {
+      usersRepo.find.mockResolvedValue([{ username: 'admin1' }, { username: 'admin2' }]);
+
+      await service.notificarAdmins('t', 'm', 'solicitud-1', 'solicitud', 'solicitud-1', 'admin1');
+
+      expect(notificacionesRepo.create).toHaveBeenCalledTimes(1);
+      expect(notificacionesRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({ userUsername: 'admin2' }),
+      );
+    });
+
     it('no propaga errores al buscar admins', async () => {
       usersRepo.find.mockRejectedValue(new Error('db caída'));
 

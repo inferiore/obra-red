@@ -23,6 +23,7 @@ vi.mock("@/lib/apiClient", () => ({
 import { apiFetch } from "@/lib/apiClient";
 import { SolicitudDetailDialog } from "@/components/SolicitudDetailDialog";
 import { useAuthStore } from "@/store/authStore";
+import { useSolicitudesStore } from "@/store/solicitudesStore";
 import type { Solicitud } from "@/types/solicitud";
 
 const mockedApiFetch = vi.mocked(apiFetch);
@@ -123,48 +124,39 @@ describe("SolicitudDetailDialog", () => {
   });
 });
 
-describe("SolicitudDetailDialog - eliminar solicitud", () => {
+const MOTIVOS = {
+  cliente: [
+    { codigo: "ya_no_necesito", texto: "Ya no necesito el servicio" },
+    { codigo: "otro", texto: "Otro (texto libre)" },
+  ],
+  trabajador: [{ codigo: "otro", texto: "Otro (texto libre)" }],
+  admin: [{ codigo: "otro", texto: "Otro (texto libre)" }],
+};
+
+describe("SolicitudDetailDialog - cancelar solicitud", () => {
   beforeEach(() => {
     mockedApiFetch.mockReset();
-    mockedApiFetch.mockImplementation(async () => ({}));
+    mockedApiFetch.mockImplementation(async (path: string) => {
+      if (path === "/solicitudes/motivos-cancelacion") return MOTIVOS;
+      return undefined;
+    });
+    useSolicitudesStore.setState({ solicitudes: [], motivosCancelacion: null });
   });
 
-  it("muestra el botón de eliminar cuando el usuario logueado es el cliente dueño", () => {
+  const loguearCliente = () =>
     useAuthStore.setState({
       user: { username: "cliente1", name: "Cliente Uno", role: "cliente" },
       token: "fake-token",
     });
 
-    render(
-      <SolicitudDetailDialog solicitud={solicitudBase} open onOpenChange={() => {}} />,
-    );
-
-    expect(
-      screen.getByRole("button", { name: /eliminar solicitud/i }),
-    ).toBeInTheDocument();
+  it("muestra el botón Cancelar al cliente dueño en publicado", () => {
+    loguearCliente();
+    render(<SolicitudDetailDialog solicitud={solicitudBase} open onOpenChange={() => {}} />);
+    expect(screen.getByRole("button", { name: /cancelar solicitud/i })).toBeInTheDocument();
   });
 
-  it("no muestra el botón de eliminar cuando el usuario logueado no es el cliente dueño", () => {
-    useAuthStore.setState({
-      user: { username: "trabajador1", name: "Trabajador Uno", role: "trabajador" },
-      token: "fake-token",
-    });
-
-    render(
-      <SolicitudDetailDialog solicitud={solicitudBase} open onOpenChange={() => {}} />,
-    );
-
-    expect(
-      screen.queryByRole("button", { name: /eliminar solicitud/i }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("no muestra el botón de eliminar cuando ya hay un trabajador asignado", () => {
-    useAuthStore.setState({
-      user: { username: "cliente1", name: "Cliente Uno", role: "cliente" },
-      token: "fake-token",
-    });
-
+  it("lo muestra también en ejecucion con trabajador asignado", () => {
+    loguearCliente();
     render(
       <SolicitudDetailDialog
         solicitud={{ ...solicitudBase, estado: "ejecucion", trabajadorAsignado: "trabajador1" }}
@@ -172,40 +164,100 @@ describe("SolicitudDetailDialog - eliminar solicitud", () => {
         onOpenChange={() => {}}
       />,
     );
-
-    expect(
-      screen.queryByRole("button", { name: /eliminar solicitud/i }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /cancelar solicitud/i })).toBeInTheDocument();
   });
 
-  it("no muestra el botón de eliminar cuando existe una oferta aceptada", () => {
+  it("no lo muestra si el usuario no es el cliente dueño", () => {
     useAuthStore.setState({
-      user: { username: "cliente1", name: "Cliente Uno", role: "cliente" },
+      user: { username: "trabajador1", name: "Trabajador Uno", role: "trabajador" },
       token: "fake-token",
     });
+    render(<SolicitudDetailDialog solicitud={solicitudBase} open onOpenChange={() => {}} />);
+    expect(screen.queryByRole("button", { name: /cancelar solicitud/i })).not.toBeInTheDocument();
+  });
 
+  it("no lo muestra en revision (el cliente solo puede cancelar hasta ejecucion)", () => {
+    loguearCliente();
+    render(
+      <SolicitudDetailDialog
+        solicitud={{ ...solicitudBase, estado: "revision", trabajadorAsignado: "trabajador1" }}
+        open
+        onOpenChange={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /cancelar solicitud/i })).not.toBeInTheDocument();
+  });
+
+  it("al confirmar con motivo llama a /cancelar y cierra el diálogo", async () => {
+    loguearCliente();
+    const onOpenChange = vi.fn();
+    render(<SolicitudDetailDialog solicitud={solicitudBase} open onOpenChange={onOpenChange} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /cancelar solicitud/i }));
+    fireEvent.click(await screen.findByRole("radio", { name: /ya no necesito el servicio/i }));
+    fireEvent.click(screen.getByRole("button", { name: /confirmar cancelación/i }));
+
+    await waitFor(() => {
+      expect(mockedApiFetch).toHaveBeenCalledWith(
+        `/solicitudes/${solicitudBase.id}/cancelar`,
+        expect.objectContaining({
+          method: "PATCH",
+          body: { motivo: "ya_no_necesito", detalle: undefined },
+        }),
+      );
+    });
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  });
+
+  it("muestra los datos de cancelación en una solicitud cancelada", () => {
+    loguearCliente();
+    render(
+      <SolicitudDetailDialog
+        solicitud={{
+          ...solicitudBase,
+          estado: "cancelado",
+          canceladaRol: "admin",
+          canceladaPor: "admin1",
+          motivoCancelacion: "duplicada_o_prueba",
+        }}
+        open
+        onOpenChange={() => {}}
+      />,
+    );
+    expect(screen.getByTestId("datos-cancelacion")).toHaveTextContent(/un administrador/i);
+    expect(screen.queryByRole("button", { name: /cancelar solicitud/i })).not.toBeInTheDocument();
+  });
+
+  it("muestra 'Intento anterior abandonado' al cliente dueño", async () => {
+    loguearCliente();
+    mockedApiFetch.mockImplementation(async (path: string) => {
+      if (path === "/solicitudes/motivos-cancelacion") return MOTIVOS;
+      return [];
+    });
     render(
       <SolicitudDetailDialog
         solicitud={{
           ...solicitudBase,
           ofertas: [
             {
-              id: "oferta-1",
+              id: "of-ab",
               solicitudId: solicitudBase.id,
               trabajadorUsername: "trabajador1",
               nombre: "Trabajador Uno",
               fotoUrl: "",
               calificacion: 5,
-              trabajosCompletados: 3,
+              trabajosCompletados: 1,
               verificado: true,
-              precio: 150000,
+              precio: 100000,
               tarifaServicioPorcentaje: 0,
               tarifaServicio: 0,
-              totalCliente: 150000,
-              tiempoEstimadoDias: 3,
-              fechaInicio: "2026-10-01",
-              mensaje: "Puedo hacerlo",
-              estado: "aceptada",
+              totalCliente: 100000,
+              tiempoEstimadoDias: 1,
+              fechaInicio: null,
+              mensaje: "x",
+              estado: "abandonada",
+              motivoAbandono: "otro",
+              motivoAbandonoDetalle: "Me enfermé",
               createdAt: "2026-09-02T00:00:00.000Z",
             },
           ],
@@ -214,36 +266,13 @@ describe("SolicitudDetailDialog - eliminar solicitud", () => {
         onOpenChange={() => {}}
       />,
     );
-
-    expect(
-      screen.queryByRole("button", { name: /eliminar solicitud/i }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("al confirmar, llama al DELETE del store, muestra el toast y cierra el diálogo", async () => {
-    useAuthStore.setState({
-      user: { username: "cliente1", name: "Cliente Uno", role: "cliente" },
-      token: "fake-token",
-    });
-    const onOpenChange = vi.fn();
-
-    render(
-      <SolicitudDetailDialog solicitud={solicitudBase} open onOpenChange={onOpenChange} />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: /eliminar solicitud/i }));
-
-    const botonConfirmar = await screen.findByRole("button", { name: /sí, eliminar/i });
-    fireEvent.click(botonConfirmar);
-
-    await waitFor(() => {
+    expect(screen.getByText("Intento anterior abandonado")).toBeInTheDocument();
+    expect(screen.getByText(/me enfermé/i)).toBeInTheDocument();
+    await waitFor(() =>
       expect(mockedApiFetch).toHaveBeenCalledWith(
-        `/solicitudes/${solicitudBase.id}`,
-        expect.objectContaining({ method: "DELETE" }),
-      );
-    });
-    await waitFor(() => {
-      expect(onOpenChange).toHaveBeenCalledWith(false);
-    });
+        "/files?object=abandonada-antes&objectId=of-ab",
+        expect.anything(),
+      ),
+    );
   });
 });

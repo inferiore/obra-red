@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { DollarSign, MapPin, User, Calendar, Send, MessageSquare, Info, Trash2 } from "lucide-react";
+import { DollarSign, MapPin, User, Calendar, Send, MessageSquare, Info, XCircle } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -7,16 +7,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -31,6 +21,10 @@ import { useAuthStore } from "@/store/authStore";
 import { useSolicitudesStore, type ArchivoAdjunto } from "@/store/solicitudesStore";
 import { ApiError, resolveFileUrl } from "@/lib/apiClient";
 import { tieneOfertaPendiente } from "@/lib/ofertas";
+import { hayPagoRetenido, puedeCancelarCliente } from "@/lib/cancelacion";
+import { CancelarSolicitudDialog } from "@/components/CancelarSolicitudDialog";
+import { DatosCancelacion } from "@/components/DatosCancelacion";
+import { IntentosAbandonados } from "@/components/IntentosAbandonados";
 
 const tipoLabel = (tipo: string) =>
   TIPOS_TRABAJO.find((t) => t.value === tipo)?.label ?? tipo;
@@ -63,7 +57,6 @@ const RESOLUCION_DISPUTA_TEXTO: Record<
 export const SolicitudDetailDialog = ({ solicitud, open, onOpenChange, onOfertaEnviada }: Props) => {
   const { toast } = useToast();
   const crearOferta = useOfertasStore((s) => s.crear);
-  const eliminarSolicitud = useSolicitudesStore((s) => s.eliminar);
   const fetchArchivosPorObjeto = useSolicitudesStore((s) => s.fetchArchivosPorObjeto);
   const username = useAuthStore((s) => s.user?.username);
   const [showOferta, setShowOferta] = useState(false);
@@ -71,7 +64,7 @@ export const SolicitudDetailDialog = ({ solicitud, open, onOpenChange, onOfertaE
   const [mensaje, setMensaje] = useState("");
   const [fechaInicio, setFechaInicio] = useState("");
   const [enviando, setEnviando] = useState(false);
-  const [confirmEliminar, setConfirmEliminar] = useState(false);
+  const [cancelando, setCancelando] = useState(false);
   const [fotos, setFotos] = useState<ArchivoAdjunto[]>([]);
 
   const solicitudId = solicitud?.id;
@@ -92,23 +85,13 @@ export const SolicitudDetailDialog = ({ solicitud, open, onOpenChange, onOfertaE
   if (!solicitud) return null;
 
   const yaTieneOfertaPendiente = tieneOfertaPendiente(solicitud, username);
-  const puedeEliminar =
-    username === solicitud.clienteUsername &&
-    !solicitud.trabajadorAsignado &&
-    !solicitud.ofertas?.some((o) => o.estado === "aceptada");
+  const puedeCancelar = puedeCancelarCliente(solicitud, username);
 
   const resetAndClose = () => {
     setShowOferta(false);
     setMonto("");
     setMensaje("");
     setFechaInicio("");
-    onOpenChange(false);
-  };
-
-  const handleEliminar = async () => {
-    await eliminarSolicitud(solicitud.id);
-    toast({ title: "Solicitud eliminada" });
-    setConfirmEliminar(false);
     onOpenChange(false);
   };
 
@@ -192,6 +175,12 @@ export const SolicitudDetailDialog = ({ solicitud, open, onOpenChange, onOfertaE
                   {solicitud.descripcion}
                 </p>
               </section>
+
+              <DatosCancelacion solicitud={solicitud} />
+
+              {username === solicitud.clienteUsername && (
+                <IntentosAbandonados ofertas={solicitud.ofertas ?? []} />
+              )}
 
               {solicitud.resolucionDisputa && (
                 <p className="text-sm font-medium text-primary">
@@ -333,14 +322,14 @@ export const SolicitudDetailDialog = ({ solicitud, open, onOpenChange, onOfertaE
               </>
             ) : (
               <>
-                {puedeEliminar && (
+                {puedeCancelar && (
                   <Button
                     variant="ghost"
-                    onClick={() => setConfirmEliminar(true)}
+                    onClick={() => setCancelando(true)}
                     className="text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-500/10"
                   >
-                    <Trash2 size={14} />
-                    Eliminar solicitud
+                    <XCircle size={14} />
+                    Cancelar solicitud
                   </Button>
                 )}
                 <Button variant="outline" onClick={resetAndClose}>
@@ -358,26 +347,14 @@ export const SolicitudDetailDialog = ({ solicitud, open, onOpenChange, onOfertaE
         </DialogContent>
       </Dialog>
 
-      <AlertDialog open={confirmEliminar} onOpenChange={setConfirmEliminar}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>¿Eliminar esta solicitud?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Si tiene ofertas pendientes, se eliminarán junto con la
-              solicitud. Esta acción no se puede deshacer.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancelar</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleEliminar}
-              className="bg-red-600 hover:bg-red-700 text-white"
-            >
-              Sí, eliminar
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <CancelarSolicitudDialog
+        solicitudId={solicitud.id}
+        open={cancelando}
+        onOpenChange={setCancelando}
+        modo="cancelar"
+        hayPago={hayPagoRetenido(solicitud)}
+        onCompletado={() => onOpenChange(false)}
+      />
     </>
   );
 };

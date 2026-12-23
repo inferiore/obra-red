@@ -17,7 +17,7 @@ import {
   Flag,
   ShieldCheck,
   IdCard,
-  Trash2,
+  XCircle,
 } from "lucide-react";
 import {
   Select,
@@ -51,16 +51,8 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { CancelarSolicitudDialog } from "@/components/CancelarSolicitudDialog";
+import { DatosCancelacion } from "@/components/DatosCancelacion";
 import { useAuthStore } from "@/store/authStore";
 import { useSolicitudesStore } from "@/store/solicitudesStore";
 import { EstadoBadge } from "@/components/EstadoBadge";
@@ -73,6 +65,7 @@ import {
 } from "@/types/solicitud";
 import { useToast } from "@/hooks/use-toast";
 import { tieneOfertaPendiente } from "@/lib/ofertas";
+import { hayPagoRetenido, puedeAbandonar, puedeCancelarCliente } from "@/lib/cancelacion";
 
 const tipoLabel = (tipo: string) =>
   TIPOS_TRABAJO.find((t) => t.value === tipo)?.label ?? tipo;
@@ -90,7 +83,8 @@ const SolicitudCard = ({
   secondaryAction,
   onVerMas,
   onVerOfertas,
-  onEliminar,
+  onCancelar,
+  onAbandonar,
   ofertasCount,
   showCliente = false,
 }: {
@@ -103,7 +97,8 @@ const SolicitudCard = ({
   };
   onVerMas?: () => void;
   onVerOfertas?: () => void;
-  onEliminar?: () => void;
+  onCancelar?: () => void;
+  onAbandonar?: () => void;
   ofertasCount?: number;
   showCliente?: boolean;
 }) => (
@@ -128,21 +123,22 @@ const SolicitudCard = ({
         </div>
         <div className="flex items-start gap-1 shrink-0">
           <EstadoBadge estado={s.estado} />
-          {onEliminar && (
+          {onCancelar && (
             <Button
-              onClick={onEliminar}
+              onClick={onCancelar}
               variant="ghost"
               size="icon"
               className="h-7 w-7 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-500/10"
-              aria-label="Eliminar solicitud"
+              aria-label="Cancelar solicitud"
             >
-              <Trash2 size={14} />
+              <XCircle size={14} />
             </Button>
           )}
         </div>
       </div>
     </CardHeader>
     <CardContent className="space-y-3">
+      <DatosCancelacion solicitud={s} />
       <p className="text-sm text-muted-foreground line-clamp-2">
         {s.descripcion}
       </p>
@@ -202,6 +198,16 @@ const SolicitudCard = ({
             {secondaryAction.label}
           </Button>
         )}
+        {onAbandonar && (
+          <Button
+            onClick={onAbandonar}
+            variant="ghost"
+            size="sm"
+            className="w-full text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-500/10"
+          >
+            Abandonar trabajo
+          </Button>
+        )}
       </div>
     </CardContent>
   </Card>
@@ -215,7 +221,6 @@ const Dashboard = () => {
   const porUsuario = useSolicitudesStore((s) => s.porUsuario);
   const publicar = useSolicitudesStore((s) => s.publicar);
   const aprobar = useSolicitudesStore((s) => s.aprobar);
-  const eliminarSolicitud = useSolicitudesStore((s) => s.eliminar);
   const navigate = useNavigate();
   const { toast } = useToast();
   const [openForm, setOpenForm] = useState(false);
@@ -232,9 +237,8 @@ const Dashboard = () => {
   const [calificarOf, setCalificarOf] = useState<Solicitud | null>(null);
   const [solicitud, setSolicitud] = useState<Solicitud | null>(null);
   const [carnetOf, setCarnetOf] = useState<Solicitud | null>(null);
-  const [confirmEliminarId, setConfirmEliminarId] = useState<string | null>(
-    null
-  );
+  const [cancelarOf, setCancelarOf] = useState<Solicitud | null>(null);
+  const [abandonarOf, setAbandonarOf] = useState<Solicitud | null>(null);
 
   useEffect(() => {
     fetchAllSolicitudes();
@@ -257,13 +261,6 @@ const Dashboard = () => {
   const handleLogout = () => {
     logout();
     navigate("/login");
-  };
-
-  const handleEliminar = async () => {
-    if (!confirmEliminarId) return;
-    await eliminarSolicitud(confirmEliminarId);
-    toast({ title: "Solicitud eliminada" });
-    setConfirmEliminarId(null);
   };
 
   const finalizar = async (s: Solicitud) => {
@@ -328,6 +325,7 @@ const Dashboard = () => {
     corrigiendo: baseList.filter((s) => s.estado === "corrigiendo").length,
     disputa: baseList.filter((s) => s.estado === "disputa").length,
     finalizado: baseList.filter((s) => s.estado === "finalizado").length,
+    cancelado: baseList.filter((s) => s.estado === "cancelado").length,
   };
 
   if (!user) {
@@ -453,7 +451,7 @@ const Dashboard = () => {
         </div>
 
         {/* Stats */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3">
           {(Object.keys(stats) as SolicitudEstado[]).map((e) => (
             <Card key={e} className="shadow-soft">
               <CardContent className="p-4">
@@ -484,7 +482,7 @@ const Dashboard = () => {
             value={filter}
             onValueChange={(v) => setFilter(v as SolicitudEstado | "todas")}
           >
-            <TabsList className="grid grid-cols-4 sm:grid-cols-7 w-full md:w-auto">
+            <TabsList className="grid grid-cols-4 sm:grid-cols-8 w-full md:w-auto">
               <TabsTrigger value="todas">Todas</TabsTrigger>
               <TabsTrigger value="borrador">Borr.</TabsTrigger>
               <TabsTrigger value="publicado">Public.</TabsTrigger>
@@ -492,6 +490,7 @@ const Dashboard = () => {
               <TabsTrigger value="revision">Revis.</TabsTrigger>
               <TabsTrigger value="corrigiendo">Correc.</TabsTrigger>
               <TabsTrigger value="finalizado">Final.</TabsTrigger>
+              <TabsTrigger value="cancelado">Canc.</TabsTrigger>
             </TabsList>
             <TabsContent value={filter} />
           </Tabs>
@@ -620,13 +619,8 @@ const Dashboard = () => {
               const ofertasCount =
                 isCliente &&
                 (s.estado === "publicado" || s.estado === "ejecucion")
-                  ? s.ofertas?.length
+                  ? s.ofertas?.filter((o) => o.estado !== "abandonada").length
                   : undefined;
-
-              const puedeEliminar =
-                isCliente &&
-                !s.trabajadorAsignado &&
-                !s.ofertas?.some((o) => o.estado === "aceptada");
 
               return (
                 <SolicitudCard
@@ -641,8 +635,15 @@ const Dashboard = () => {
                       ? () => setOfertasOf(s)
                       : undefined
                   }
-                  onEliminar={
-                    puedeEliminar ? () => setConfirmEliminarId(s.id) : undefined
+                  onCancelar={
+                    isCliente && puedeCancelarCliente(s, username)
+                      ? () => setCancelarOf(s)
+                      : undefined
+                  }
+                  onAbandonar={
+                    isTrabajador && puedeAbandonar(s, username)
+                      ? () => setAbandonarOf(s)
+                      : undefined
                   }
                   ofertasCount={ofertasCount}
                 />
@@ -698,29 +699,20 @@ const Dashboard = () => {
         onOpenChange={(v) => !v && setCarnetOf(null)}
       />
 
-      <AlertDialog
-        open={!!confirmEliminarId}
-        onOpenChange={(v) => !v && setConfirmEliminarId(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>¿Eliminar esta solicitud?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Si tiene ofertas pendientes, se eliminarán junto con la
-              solicitud. Esta acción no se puede deshacer.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancelar</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleEliminar}
-              className="bg-red-600 hover:bg-red-700 text-white"
-            >
-              Sí, eliminar
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <CancelarSolicitudDialog
+        solicitudId={cancelarOf?.id ?? null}
+        open={!!cancelarOf}
+        onOpenChange={(v) => !v && setCancelarOf(null)}
+        modo="cancelar"
+        hayPago={!!cancelarOf && hayPagoRetenido(cancelarOf)}
+      />
+      <CancelarSolicitudDialog
+        solicitudId={abandonarOf?.id ?? null}
+        open={!!abandonarOf}
+        onOpenChange={(v) => !v && setAbandonarOf(null)}
+        modo="abandonar"
+        hayPago
+      />
     </div>
   );
 };

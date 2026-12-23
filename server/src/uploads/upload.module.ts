@@ -6,9 +6,10 @@ import { FilesService } from '../files/files.service';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { File } from '../files/files.entity';
 import { Solicitud } from '../solicitudes/solicitud.entity';
+import { Oferta } from '../ofertas/oferta.entity';
 @Module({
   imports: [
-    TypeOrmModule.forFeature([File, Solicitud]),
+    TypeOrmModule.forFeature([File, Solicitud, Oferta]),
     MulterModule.registerAsync({ useClass: MulterConfigService }),
   ],
   controllers: [FilesController],

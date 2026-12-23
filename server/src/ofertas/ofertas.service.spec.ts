@@ -33,6 +33,7 @@ describe('OfertasService', () => {
     fechaInicio: '2026-09-15',
   };
   const trabajadorUsername = 'trabajador1';
+  const trabajadorLector = { username: 'trabajador9', role: 'trabajador' };
 
   beforeEach(async () => {
     ofertasRepo = {
@@ -277,7 +278,7 @@ describe('OfertasService', () => {
 
       expect(manager.update).toHaveBeenCalledWith(
         Oferta,
-        { solicitudId: oferta.solicitudId, id: expect.anything() },
+        { solicitudId: oferta.solicitudId, id: expect.anything(), estado: 'pendiente' },
         { estado: 'rechazada' },
       );
       expect(manager.update).toHaveBeenCalledWith(
@@ -291,6 +292,39 @@ describe('OfertasService', () => {
       expect(manager.save).toHaveBeenCalledWith(
         expect.objectContaining({ estado: 'ejecucion', trabajadorAsignado: 'trabajador1' }),
       );
+    });
+
+    it('lanza ConflictException y no modifica nada si la solicitud está cancelada', async () => {
+      const oferta = {
+        id: ofertaId,
+        solicitudId: 'solicitud-1',
+        trabajadorUsername: 'trabajador1',
+        createdAt: diasAtras(1),
+      };
+      const manager = mockManager(oferta, { id: 'solicitud-1', estado: 'cancelado' });
+      dataSource.transaction.mockImplementation((cb) => cb(manager));
+
+      await expect(service.aceptar(ofertaId)).rejects.toThrow(ConflictException);
+      expect(manager.update).not.toHaveBeenCalled();
+      expect(manager.save).not.toHaveBeenCalled();
+    });
+
+    it('solo rechaza hermanas pendiente: no pisa una oferta abandonada', async () => {
+      const oferta = {
+        id: ofertaId,
+        solicitudId: 'solicitud-1',
+        trabajadorUsername: 'trabajador1',
+        createdAt: diasAtras(1),
+      };
+      const manager = mockManager(oferta, { id: 'solicitud-1', clienteUsername: 'c', estado: 'publicado' });
+      dataSource.transaction.mockImplementation((cb) => cb(manager));
+
+      await service.aceptar(ofertaId);
+
+      const llamadaRechazo = manager.update.mock.calls.find(
+        ([, , cambios]) => cambios.estado === 'rechazada',
+      );
+      expect(llamadaRechazo?.[1]).toMatchObject({ estado: 'pendiente' });
     });
 
     it('no regenera el código de verificación si la solicitud ya tenía uno', async () => {
@@ -382,7 +416,7 @@ describe('OfertasService', () => {
     it('devuelve [] si la solicitud no existe o está soft-deleted', async () => {
       solicitudesRepo.findOne.mockResolvedValue(null);
 
-      const resultado = await service.findBySolicitud('solicitud-borrada');
+      const resultado = await service.findBySolicitud('solicitud-borrada', trabajadorLector);
 
       expect(resultado).toEqual([]);
       expect(ofertasRepo.find).not.toHaveBeenCalled();
@@ -415,7 +449,7 @@ describe('OfertasService', () => {
       };
       ofertasRepo.find.mockResolvedValue([ofertaExpirada, ofertaVigente]);
 
-      const resultado = await service.findBySolicitud('solicitud-1');
+      const resultado = await service.findBySolicitud('solicitud-1', trabajadorLector);
 
       expect(resultado).toHaveLength(1);
       expect(resultado[0].id).toBe('oferta-nueva');
@@ -435,7 +469,7 @@ describe('OfertasService', () => {
       };
       ofertasRepo.find.mockResolvedValue([ofertaVigente]);
 
-      const resultado = await service.findBySolicitud('solicitud-1');
+      const resultado = await service.findBySolicitud('solicitud-1', trabajadorLector);
 
       expect(resultado).toHaveLength(1);
       expect(resultado[0]).not.toHaveProperty('expirada');
@@ -453,7 +487,7 @@ describe('OfertasService', () => {
         },
       ]);
 
-      const resultado = await service.findBySolicitud('solicitud-1');
+      const resultado = await service.findBySolicitud('solicitud-1', trabajadorLector);
 
       expect(resultado[0]).toMatchObject({
         precio: 150050, tarifaServicioPorcentaje: 1, tarifaServicio: 1501, totalCliente: 151551,
@@ -461,6 +495,164 @@ describe('OfertasService', () => {
       expect(resultado[1]).toMatchObject({
         precio: 150000, tarifaServicioPorcentaje: 0, tarifaServicio: 0, totalCliente: 150000,
       });
+    });
+  });
+
+  describe('abandonada: visibilidad y abandonoPrevio', () => {
+    const diasAtras = (dias: number) => {
+      const fecha = new Date();
+      fecha.setDate(fecha.getDate() - dias);
+      return fecha;
+    };
+    const oferta = (id: string, trabajador: string, estado: string, dias = 1) => ({
+      id,
+      solicitudId: 'solicitud-1',
+      trabajadorUsername: trabajador,
+      precio: 100000,
+      mensaje: 'm',
+      estado,
+      createdAt: diasAtras(dias),
+      ...(estado === 'abandonada'
+        ? {
+            motivoAbandono: 'motivo_personal',
+            motivoAbandonoDetalle: null,
+            abandonadaAt: new Date(),
+            evidenciaNota: 'nota',
+          }
+        : {}),
+    });
+
+    beforeEach(() => {
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+        estado: 'publicado',
+      });
+      // Abandonada vieja (expirada por antigüedad) + nueva oferta del mismo trabajador.
+      ofertasRepo.find.mockResolvedValue([
+        oferta('o-aband', 'trabajador1', 'abandonada', 20),
+        oferta('o-nueva', 'trabajador1', 'pendiente'),
+        oferta('o-otro', 'trabajador2', 'pendiente'),
+      ]);
+    });
+
+    it('el cliente dueño ve la abandonada (aunque sea antigua) y abandonoPrevio solo en la nueva oferta del mismo trabajador', async () => {
+      const r = await service.findBySolicitud('solicitud-1', { username: 'cliente1', role: 'cliente' });
+
+      expect(r.map((o) => o.id)).toEqual(['o-aband', 'o-nueva', 'o-otro']);
+      expect(r.find((o) => o.id === 'o-nueva')?.abandonoPrevio).toBe(true);
+      expect(r.find((o) => o.id === 'o-otro')?.abandonoPrevio).toBe(false);
+      expect(r.find((o) => o.id === 'o-aband')).toMatchObject({
+        abandonoPrevio: false,
+        motivoAbandono: 'motivo_personal',
+        evidenciaNota: 'nota',
+      });
+    });
+
+    it('el admin ve las abandonadas y la marca', async () => {
+      const r = await service.findBySolicitud('solicitud-1', { username: 'adm', role: 'admin' });
+
+      expect(r.map((o) => o.id)).toContain('o-aband');
+      expect(r.find((o) => o.id === 'o-nueva')?.abandonoPrevio).toBe(true);
+    });
+
+    it('un trabajador (incluido el que abandonó) no ve abandonadas ni la marca', async () => {
+      for (const username of ['trabajador1', 'trabajador9']) {
+        const r = await service.findBySolicitud('solicitud-1', { username, role: 'trabajador' });
+        expect(r.map((o) => o.id)).toEqual(['o-nueva', 'o-otro']);
+        expect(r.every((o) => o.abandonoPrevio === false)).toBe(true);
+      }
+    });
+
+    it('otro cliente (no dueño) no ve abandonadas ni la marca', async () => {
+      const r = await service.findBySolicitud('solicitud-1', { username: 'cliente2', role: 'cliente' });
+
+      expect(r.map((o) => o.id)).toEqual(['o-nueva', 'o-otro']);
+      expect(r.every((o) => o.abandonoPrevio === false)).toBe(true);
+    });
+
+    it('findBySolicitudIds: solo las solicitudes privilegiadas exponen abandonadas, con una única consulta de ofertas', async () => {
+      const oculto = await service.findBySolicitudIds(['solicitud-1']);
+      expect(oculto.get('solicitud-1')?.map((o) => o.id)).toEqual(['o-nueva', 'o-otro']);
+
+      const visible = await service.findBySolicitudIds(['solicitud-1'], new Set(['solicitud-1']));
+      expect(visible.get('solicitud-1')?.map((o) => o.id)).toEqual(['o-aband', 'o-nueva', 'o-otro']);
+      expect(visible.get('solicitud-1')?.find((o) => o.id === 'o-nueva')?.abandonoPrevio).toBe(true);
+      expect(ofertasRepo.find).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('helpers transaccionales de cancelación', () => {
+    it('rechazarPendientes marca solo las pendiente como rechazada y las devuelve', async () => {
+      const pendientes = [{ id: 'o1', trabajadorUsername: 't1' }];
+      const manager = {
+        find: jest.fn().mockResolvedValue(pendientes),
+        update: jest.fn().mockResolvedValue(undefined),
+      };
+
+      const r = await service.rechazarPendientes(manager as any, 'solicitud-1');
+
+      expect(r).toBe(pendientes);
+      expect(manager.find).toHaveBeenCalledWith(Oferta, {
+        where: { solicitudId: 'solicitud-1', estado: 'pendiente' },
+      });
+      expect(manager.update).toHaveBeenCalledWith(
+        Oferta,
+        { solicitudId: 'solicitud-1', estado: 'pendiente' },
+        { estado: 'rechazada' },
+      );
+    });
+
+    it('rechazarPendientes no actualiza si no hay pendientes', async () => {
+      const manager = { find: jest.fn().mockResolvedValue([]), update: jest.fn() };
+
+      await expect(service.rechazarPendientes(manager as any, 's')).resolves.toEqual([]);
+      expect(manager.update).not.toHaveBeenCalled();
+    });
+
+    it('marcarAbandonada pasa la aceptada a abandonada con motivo, fecha y nota', async () => {
+      const manager = {
+        findOne: jest.fn().mockResolvedValue({ id: 'o-acept' }),
+        update: jest.fn().mockResolvedValue(undefined),
+      };
+
+      const r = await service.marcarAbandonada(manager as any, 'solicitud-1', {
+        motivo: 'otro',
+        detalle: 'x',
+        evidenciaNota: 'nota',
+      });
+
+      expect(r).toEqual({ id: 'o-acept' });
+      expect(manager.findOne).toHaveBeenCalledWith(Oferta, {
+        where: { solicitudId: 'solicitud-1', estado: 'aceptada' },
+      });
+      expect(manager.update).toHaveBeenCalledWith(
+        Oferta,
+        { id: 'o-acept' },
+        expect.objectContaining({
+          estado: 'abandonada',
+          motivoAbandono: 'otro',
+          motivoAbandonoDetalle: 'x',
+          evidenciaNota: 'nota',
+          abandonadaAt: expect.any(Date),
+        }),
+      );
+    });
+
+    it('marcarAbandonada devuelve null si no hay oferta aceptada', async () => {
+      const manager = { findOne: jest.fn().mockResolvedValue(null), update: jest.fn() };
+
+      await expect(
+        service.marcarAbandonada(manager as any, 's', { motivo: 'otro', detalle: 'x', evidenciaNota: null }),
+      ).resolves.toBeNull();
+      expect(manager.update).not.toHaveBeenCalled();
+    });
+
+    it('contarPorSolicitud cuenta ofertas de cualquier estado', async () => {
+      ofertasRepo.count.mockResolvedValue(3);
+
+      await expect(service.contarPorSolicitud('solicitud-1')).resolves.toBe(3);
+      expect(ofertasRepo.count).toHaveBeenCalledWith({ where: { solicitudId: 'solicitud-1' } });
     });
   });
 

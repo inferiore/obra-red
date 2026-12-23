@@ -65,7 +65,8 @@ export const ChatSolicitudDialog = ({ solicitudId, open, onOpenChange, estado }:
   }, [open]);
 
   const estadoActual = estado ?? solicitudEnStore?.estado;
-  const soloLectura = estadoActual === "finalizado";
+  const cancelada = estadoActual === "cancelado";
+  const soloLectura = estadoActual === "finalizado" || cancelada;
 
   const handleEnviar = async () => {
     const texto = contenido.trim();
@@ -99,7 +100,9 @@ export const ChatSolicitudDialog = ({ solicitudId, open, onOpenChange, estado }:
             <div className="min-w-0 flex-1">
               <DialogTitle className="text-lg">Mensajes</DialogTitle>
               <DialogDescription>
-                {soloLectura
+                {cancelada
+                  ? "Solicitud cancelada — historial de solo lectura."
+                  : soloLectura
                   ? "Conversación finalizada — historial de solo lectura."
                   : "Conversación sobre esta solicitud."}
               </DialogDescription>
@@ -141,6 +144,11 @@ export const ChatSolicitudDialog = ({ solicitudId, open, onOpenChange, estado }:
           </div>
         </ScrollArea>
 
+        {cancelada ? (
+          <div className="border-t bg-background px-5 sm:px-6 py-3 shrink-0 text-sm text-muted-foreground text-center">
+            Esta solicitud fue cancelada: ya no se pueden enviar mensajes.
+          </div>
+        ) : (
         <div className="border-t bg-background px-5 sm:px-6 py-3 shrink-0 flex items-center gap-2">
           <Input
             value={contenido}
@@ -157,6 +165,7 @@ export const ChatSolicitudDialog = ({ solicitudId, open, onOpenChange, estado }:
             <Send size={16} />
           </Button>
         </div>
+        )}
       </DialogContent>
     </Dialog>
   );
