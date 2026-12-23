@@ -240,4 +240,55 @@ describe("BotonPagoBoldDialog", () => {
     );
     expect(container).toBeEmptyDOMElement();
   });
+
+  it("sin_confirmar: muestra el aviso de verificación y el polling sigue hasta captar la resolución", async () => {
+    crearPagoBotonMock.mockResolvedValue(datosBoton);
+    consultarEstadoMock
+      .mockResolvedValueOnce("sin_confirmar")
+      .mockResolvedValueOnce("retenido");
+
+    const onPagoCompletado = vi.fn();
+    render(
+      <BotonPagoBoldDialog
+        solicitud={solicitud}
+        oferta={oferta}
+        open
+        onOpenChange={() => {}}
+        onPagoCompletado={onPagoCompletado}
+      />,
+    );
+
+    await flushPromises();
+    fireEvent.click(screen.getByTestId("bold-boton-pago-contenedor"));
+    await flushPromises();
+
+    expect(screen.getByText(/Estamos verificando tu pago con la pasarela. No lo reintentes para evitar un doble cobro; te avisaremos cuando se confirme./)).toBeInTheDocument();
+    expect(screen.queryByText(/está tardando más de lo normal/)).not.toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(3500);
+
+    expect(screen.getByText("Pago confirmado")).toBeInTheDocument();
+    expect(onPagoCompletado).toHaveBeenCalledWith("sol-1", oferta);
+  });
+
+  it("409 de pago en verificación: muestra su mensaje tal cual en el toast", async () => {
+    const mensaje409 =
+      "Ya hay un pago en verificación para esta oferta. Espera a que lo confirmemos antes de intentarlo de nuevo.";
+    crearPagoBotonMock.mockRejectedValue(new FakeApiError(409, mensaje409));
+
+    render(
+      <BotonPagoBoldDialog
+        solicitud={solicitud}
+        oferta={oferta}
+        open
+        onOpenChange={() => {}}
+        onPagoCompletado={() => {}}
+      />,
+    );
+    await flushPromises();
+
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ description: mensaje409, variant: "destructive" }),
+    );
+  });
 });

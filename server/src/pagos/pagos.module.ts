@@ -6,6 +6,7 @@ import { Solicitud } from '../solicitudes/solicitud.entity';
 import { OfertasModule } from '../ofertas/ofertas.module';
 import { NotificacionesModule } from '../notificaciones/notificaciones.module';
 import { PagosService } from './pagos.service';
+import { MonitoreoPagosJob } from './monitoreo-pagos.job';
 import { PagosController } from './pagos.controller';
 import { PAYMENT_PROVIDER } from './payment-provider.interface';
 import { BoldPaymentProvider } from './bold-payment.provider';
@@ -20,6 +21,7 @@ import { BOTON_PAGO_ADAPTER, BotonPagoAdapter } from './boton-pago.adapter';
   controllers: [PagosController],
   providers: [
     PagosService,
+    MonitoreoPagosJob,
     { provide: PAYMENT_PROVIDER, useClass: BoldPaymentProvider },
     { provide: BOTON_PAGO_ADAPTER, useClass: BotonPagoAdapter },
   ],

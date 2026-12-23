@@ -10,6 +10,7 @@ import {
 // solo viajan de memoria hacia Bold y se descartan, nunca se persisten.
 export type PagoEstado =
   | 'pendiente'
+  | 'sin_confirmar'
   | 'aprobado'
   | 'rechazado'
   | 'retenido'
@@ -55,6 +56,22 @@ export class Pago {
   // conoce de antemano para este producto.
   @Column({ type: 'varchar', nullable: true })
   ordenId?: string;
+
+  // Auditoría de resolución manual por un admin (ver PagosService.resolverManual).
+  @Column({ type: 'varchar', nullable: true })
+  resueltoManualmentePor?: string | null;
+
+  @Column({ type: 'datetime', nullable: true })
+  resueltoManualmenteEn?: Date | null;
+
+  // Lo que eligió el admin; el `estado` resultante puede diferir (p. ej.
+  // pendiente_reconciliacion_manual si aceptar() falló).
+  @Column({ type: 'varchar', nullable: true })
+  resolucionManual?: 'aprobado' | 'rechazado' | null;
+
+  // Tipo de evento de un webhook posterior que contradijo la resolución manual.
+  @Column({ type: 'varchar', nullable: true })
+  conflictoWebhook?: string | null;
 
   @CreateDateColumn()
   createdAt: Date;

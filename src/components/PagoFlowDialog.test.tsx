@@ -245,4 +245,62 @@ describe("PagoFlowDialog", () => {
     expect(ejecutarMock).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: /Pagar y asegurar servicio/i })).toBeInTheDocument();
   });
+
+  it("sin_confirmar: muestra el aviso de verificación sin detener el polling y luego capta la resolución", async () => {
+    crearIntentoMock.mockResolvedValue("pago-1");
+    ejecutarMock.mockResolvedValue(undefined);
+    consultarEstadoMock
+      .mockResolvedValueOnce("sin_confirmar")
+      .mockResolvedValueOnce("sin_confirmar")
+      .mockResolvedValueOnce("retenido");
+
+    const onPagoCompletado = vi.fn();
+    render(
+      <PagoFlowDialog
+        solicitud={solicitud}
+        oferta={oferta}
+        open
+        onOpenChange={() => {}}
+        onPagoCompletado={onPagoCompletado}
+      />,
+    );
+
+    llenarTarjeta();
+    fireEvent.click(screen.getByRole("button", { name: /Pagar y asegurar servicio/i }));
+    await flushPromises();
+
+    expect(screen.getByText(/Estamos verificando tu pago con la pasarela. No lo reintentes para evitar un doble cobro; te avisaremos cuando se confirme./)).toBeInTheDocument();
+    expect(screen.queryByText(/está tardando más de lo normal/)).not.toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(consultarEstadoMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(3500);
+
+    expect(screen.getByText("Pago realizado con éxito")).toBeInTheDocument();
+    expect(onPagoCompletado).toHaveBeenCalledWith("sol-1", oferta);
+  });
+
+  it("muestra tal cual el mensaje del 409 de pago en verificación", async () => {
+    const mensaje409 =
+      "Ya hay un pago en verificación para esta oferta. Espera a que lo confirmemos antes de intentarlo de nuevo.";
+    crearIntentoMock.mockRejectedValue(new FakeApiError(409, mensaje409));
+
+    render(
+      <PagoFlowDialog
+        solicitud={solicitud}
+        oferta={oferta}
+        open
+        onOpenChange={() => {}}
+        onPagoCompletado={() => {}}
+      />,
+    );
+
+    llenarTarjeta();
+    fireEvent.click(screen.getByRole("button", { name: /Pagar y asegurar servicio/i }));
+    await flushPromises();
+
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ description: mensaje409, variant: "destructive" }),
+    );
+  });
 });

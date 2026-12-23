@@ -24,6 +24,7 @@ interface Params {
 export const usePagoPolling = ({ activo, pagoId, onAprobado, onRechazado }: Params) => {
   const consultarEstadoPago = usePagosStore((s) => s.consultarEstado);
   const [tardando, setTardando] = useState(false);
+  const [sinConfirmar, setSinConfirmar] = useState(false);
 
   useEffect(() => {
     if (!activo || !pagoId) return;
@@ -31,6 +32,7 @@ export const usePagoPolling = ({ activo, pagoId, onAprobado, onRechazado }: Para
     let vivo = true;
     const inicio = Date.now();
     setTardando(false);
+    setSinConfirmar(false);
 
     const consultar = async () => {
       try {
@@ -51,6 +53,11 @@ export const usePagoPolling = ({ activo, pagoId, onAprobado, onRechazado }: Para
           return;
         }
 
+        // `sin_confirmar`: el backend no recibió el webhook a tiempo. Se sigue
+        // haciendo polling para captar una resolución posterior (webhook
+        // tardío o resolución manual de un admin).
+        setSinConfirmar(estado === "sin_confirmar");
+
         // Sigue "pendiente" (u otro estado transitorio): seguimos esperando,
         // sin cancelar el pago — Bold ya lo está procesando igual.
         if (Date.now() - inicio >= TARDANDO_MS) setTardando(true);
@@ -70,5 +77,5 @@ export const usePagoPolling = ({ activo, pagoId, onAprobado, onRechazado }: Para
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activo, pagoId]);
 
-  return { tardando };
+  return { tardando, sinConfirmar };
 };

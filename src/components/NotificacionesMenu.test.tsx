@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render as rtlRender, screen, fireEvent, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import type { ReactElement } from "react";
 
 vi.mock("@/lib/apiClient", () => ({
   apiFetch: vi.fn(),
@@ -40,6 +42,14 @@ import { useAuthStore } from "@/store/authStore";
 import { useSolicitudesStore } from "@/store/solicitudesStore";
 import { useNotificacionesStore, type Notificacion } from "@/store/notificacionesStore";
 import type { Solicitud } from "@/types/solicitud";
+
+const navigateMock = vi.fn();
+vi.mock("react-router-dom", async () => ({
+  ...(await vi.importActual<typeof import("react-router-dom")>("react-router-dom")),
+  useNavigate: () => navigateMock,
+}));
+
+const render = (ui: ReactElement) => rtlRender(<MemoryRouter>{ui}</MemoryRouter>);
 
 const mockedApiFetch = vi.mocked(apiFetch);
 
@@ -91,6 +101,7 @@ describe("NotificacionesMenu", () => {
     mockedApiFetch.mockReset();
     mockedApiFetch.mockResolvedValue([]);
     toastMock.mockReset();
+    navigateMock.mockReset();
     useAuthStore.setState({
       user: { username: "cliente1", name: "Cliente Uno", role: "cliente" },
       token: "fake-token",
@@ -229,4 +240,23 @@ describe("NotificacionesMenu", () => {
       expect.anything()
     );
   });
+
+  it.each(["pago_sin_confirmar_admin", "pago_conflicto_webhook_admin"])(
+    "admin: %s navega a /admin/pagos sin abrir diálogos ni cargar la solicitud",
+    async (tipo) => {
+      useAuthStore.setState({
+        user: { username: "admin", name: "Admin", role: "admin" },
+        token: "fake-token",
+      });
+      setup([crearNotificacion({ tipo, mensaje: "Pago sin confirmar", solicitudId: "sol-1" })]);
+
+      render(<NotificacionesMenu />);
+      clickNotificacion("Pago sin confirmar");
+
+      await waitFor(() => expect(navigateMock).toHaveBeenCalledWith("/admin/pagos"));
+      expect(mockedApiFetch).not.toHaveBeenCalledWith("/solicitudes/sol-1", expect.anything());
+      expect(screen.queryByTestId("dialog-detalle")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("dialog-progreso")).not.toBeInTheDocument();
+    },
+  );
 });

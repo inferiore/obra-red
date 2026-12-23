@@ -99,7 +99,7 @@ export const PagoFlowDialog = ({
     }
   }, [open]);
 
-  const { tardando } = usePagoPolling({
+  const { tardando, sinConfirmar } = usePagoPolling({
     activo: step === "procesando",
     pagoId,
     onAprobado: () => {
@@ -358,11 +358,17 @@ export const PagoFlowDialog = ({
             <p className="text-sm text-muted-foreground max-w-sm">
               No cierres esta ventana. Estamos confirmando el pago con la pasarela.
             </p>
-            {tardando && (
+            {sinConfirmar ? (
+              <p className="text-sm text-amber-600 max-w-sm">
+                Estamos verificando tu pago con la pasarela. No lo reintentes para evitar un doble cobro; te avisaremos cuando se confirme.
+              </p>
+            ) : (
+              tardando && (
               <p className="text-sm text-amber-600 max-w-sm">
                 Esto está tardando más de lo normal. Tu pago sigue en proceso, no lo canceles cerrando esta
                 ventana — puede tardar un poco más en confirmarse.
               </p>
+              )
             )}
           </div>
         )}

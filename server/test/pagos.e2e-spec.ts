@@ -398,3 +398,229 @@ describe('POST /pagos/boton (e2e)', () => {
     expect(res.status).toBe(403);
   });
 });
+
+// Monitoreo y resolución manual de pagos sin confirmar.
+describe('Pagos sin confirmar: admin (e2e)', () => {
+  let app: INestApplication;
+  let dataSource: DataSource;
+  let clienteToken: string;
+  let trabajadorToken: string;
+  let adminToken: string;
+
+  const firmarBody = (rawBody: string): string =>
+    createHmac('sha256', process.env.BOLD_SECRET_KEY as string)
+      .update(Buffer.from(rawBody).toString('base64'))
+      .digest('hex');
+
+  const enviarWebhook = (payload: object) => {
+    const rawBody = JSON.stringify(payload);
+    return request(app.getHttpServer())
+      .post('/pagos/webhook')
+      .set('Content-Type', 'application/json')
+      .set('x-bold-signature', firmarBody(rawBody))
+      .send(rawBody);
+  };
+
+  const crearSolicitudConOferta = async (descripcion: string) => {
+    const solicitud = await request(app.getHttpServer())
+      .post('/solicitudes')
+      .set('Authorization', `Bearer ${clienteToken}`)
+      .send({
+        tipo: 'plomeria',
+        descripcion,
+        presupuesto: 230000,
+        ubicacion: 'Manga, Cartagena',
+        estado: 'publicado',
+      });
+    const oferta = await request(app.getHttpServer())
+      .post('/ofertas')
+      .set('Authorization', `Bearer ${trabajadorToken}`)
+      .send({
+        solicitudId: solicitud.body.id,
+        precio: 230000,
+        mensaje: 'Puedo hacer el trabajo con garantía incluida.',
+        fechaInicio: new Date().toISOString().slice(0, 10),
+      });
+    return { solicitudId: solicitud.body.id, ofertaId: oferta.body.id };
+  };
+
+  const crearPago = async (
+    solicitudId: string,
+    ofertaId: string,
+    estado: 'pendiente' | 'sin_confirmar',
+    boldReferenceId: string,
+  ): Promise<string> => {
+    const repo = dataSource.getRepository(Pago);
+    const guardado = await repo.save(
+      repo.create({ solicitudId, ofertaId, monto: 230000, estado, boldReferenceId }),
+    );
+    return guardado.id;
+  };
+
+  beforeAll(async () => {
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    app = moduleFixture.createNestApplication();
+    configureApp(app);
+    await app.init();
+    dataSource = app.get(DataSource);
+
+    const suffix = Date.now();
+    const reg = async (prefix: string, role: string) =>
+      request(app.getHttpServer())
+        .post('/auth/register')
+        .send({ username: `${prefix}_${suffix}`, password: 'password123', name: prefix, role });
+    clienteToken = (await reg('e2e_cli_sc', 'cliente')).body.token;
+    trabajadorToken = (await reg('e2e_trab_sc', 'trabajador')).body.token;
+    adminToken = (await reg('e2e_adm_sc', 'admin')).body.token;
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('403 para un no-admin en listado y resolución', async () => {
+    const lista = await request(app.getHttpServer())
+      .get('/pagos/admin/por-resolver')
+      .set('Authorization', `Bearer ${clienteToken}`);
+    expect(lista.status).toBe(403);
+
+    const resolver = await request(app.getHttpServer())
+      .patch('/pagos/cualquiera/resolver-manual')
+      .set('Authorization', `Bearer ${clienteToken}`)
+      .send({ resultado: 'aprobado' });
+    expect(resolver.status).toBe(403);
+  });
+
+  it('400 si el resultado no es aprobado/rechazado y 404 si el pago no existe', async () => {
+    const malo = await request(app.getHttpServer())
+      .patch('/pagos/x/resolver-manual')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resultado: 'otro' });
+    expect(malo.status).toBe(400);
+
+    const noExiste = await request(app.getHttpServer())
+      .patch('/pagos/no-existe/resolver-manual')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resultado: 'aprobado' });
+    expect(noExiste.status).toBe(404);
+  });
+
+  it('lista los sin_confirmar con el contrato del spec y excluye pendientes recientes', async () => {
+    const a = await crearSolicitudConOferta('Listado por resolver (sin_confirmar).');
+    const b = await crearSolicitudConOferta('Listado por resolver (pendiente reciente).');
+    const pagoSinConfirmar = await crearPago(a.solicitudId, a.ofertaId, 'sin_confirmar', 'ref-lista-1');
+    const pagoReciente = await crearPago(b.solicitudId, b.ofertaId, 'pendiente', 'ref-lista-2');
+
+    const res = await request(app.getHttpServer())
+      .get('/pagos/admin/por-resolver')
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.status).toBe(200);
+    const ids = res.body.map((p: { id: string }) => p.id);
+    expect(ids).toContain(pagoSinConfirmar);
+    expect(ids).not.toContain(pagoReciente);
+    const fila = res.body.find((p: { id: string }) => p.id === pagoSinConfirmar);
+    expect(Object.keys(fila).sort()).toEqual(
+      [
+        'boldReferenceId', 'clienteUsername', 'createdAt', 'estado', 'id', 'metodo',
+        'monto', 'ofertaId', 'ordenId', 'solicitudId', 'trabajadorUsername',
+      ].sort(),
+    );
+    expect(fila).toMatchObject({ estado: 'sin_confirmar', ofertaId: a.ofertaId });
+  });
+
+  it('resolver-manual aprobado: acepta la oferta, retiene el pago y deja la auditoría; luego un webhook que contradice lo marca para reconciliación', async () => {
+    const { solicitudId, ofertaId } = await crearSolicitudConOferta('Resolución manual aprobada.');
+    const pagoId = await crearPago(solicitudId, ofertaId, 'sin_confirmar', 'ref-manual-1');
+
+    const res = await request(app.getHttpServer())
+      .patch(`/pagos/${pagoId}/resolver-manual`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resultado: 'aprobado' });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ estado: 'retenido', resolucionManual: 'aprobado' });
+    const solicitud = await request(app.getHttpServer())
+      .get(`/solicitudes/${solicitudId}`)
+      .set('Authorization', `Bearer ${clienteToken}`);
+    expect(solicitud.body.estado).toBe('ejecucion');
+    const enBd = await dataSource.getRepository(Pago).findOne({ where: { id: pagoId } });
+    expect(enBd?.resueltoManualmentePor).toBeTruthy();
+    expect(enBd?.resueltoManualmenteEn).toBeTruthy();
+
+    // Segundo intento de resolver: 409 sin efectos.
+    const otra = await request(app.getHttpServer())
+      .patch(`/pagos/${pagoId}/resolver-manual`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resultado: 'rechazado' });
+    expect(otra.status).toBe(409);
+
+    // Webhook que coincide: 200, nada cambia.
+    const coincide = await enviarWebhook({ type: 'SALE_APPROVED', data: { payment_id: 'ref-manual-1' } });
+    expect(coincide.status).toBe(200);
+    expect((await dataSource.getRepository(Pago).findOne({ where: { id: pagoId } }))?.estado).toBe('retenido');
+
+    // Webhook que contradice: 200 y queda para reconciliación manual.
+    const contradice = await enviarWebhook({ type: 'SALE_REJECTED', data: { payment_id: 'ref-manual-1' } });
+    expect(contradice.status).toBe(200);
+    const final = await dataSource.getRepository(Pago).findOne({ where: { id: pagoId } });
+    expect(final?.estado).toBe('pendiente_reconciliacion_manual');
+    expect(final?.conflictoWebhook).toBe('SALE_REJECTED');
+
+    const admins = await request(app.getHttpServer())
+      .get('/notificaciones')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(admins.body.some((n: { tipo: string; objectId: string }) =>
+      n.tipo === 'pago_conflicto_webhook_admin' && n.objectId === pagoId)).toBe(true);
+  });
+
+  it('resolver-manual rechazado: pago rechazado y la oferta/solicitud no cambian; un webhook tardío SALE_APPROVED contradice', async () => {
+    const { solicitudId, ofertaId } = await crearSolicitudConOferta('Resolución manual rechazada.');
+    const pagoId = await crearPago(solicitudId, ofertaId, 'sin_confirmar', 'ref-manual-2');
+
+    const res = await request(app.getHttpServer())
+      .patch(`/pagos/${pagoId}/resolver-manual`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resultado: 'rechazado' });
+    expect(res.status).toBe(200);
+    expect(res.body.estado).toBe('rechazado');
+
+    const solicitud = await request(app.getHttpServer())
+      .get(`/solicitudes/${solicitudId}`)
+      .set('Authorization', `Bearer ${clienteToken}`);
+    expect(solicitud.body.estado).toBe('publicado');
+
+    const tardio = await enviarWebhook({ type: 'SALE_APPROVED', data: { payment_id: 'ref-manual-2' } });
+    expect(tardio.status).toBe(200);
+    const final = await dataSource.getRepository(Pago).findOne({ where: { id: pagoId } });
+    expect(final?.estado).toBe('pendiente_reconciliacion_manual');
+    expect(final?.conflictoWebhook).toBe('SALE_APPROVED');
+    const sol2 = await request(app.getHttpServer())
+      .get(`/solicitudes/${solicitudId}`)
+      .set('Authorization', `Bearer ${clienteToken}`);
+    expect(sol2.body.estado).toBe('publicado');
+  });
+
+  it('un webhook tardío resuelve un pago sin_confirmar como si fuera pendiente', async () => {
+    const { solicitudId, ofertaId } = await crearSolicitudConOferta('Webhook sobre sin_confirmar.');
+    const pagoId = await crearPago(solicitudId, ofertaId, 'sin_confirmar', 'ref-tardio-1');
+
+    const res = await enviarWebhook({ type: 'SALE_APPROVED', data: { payment_id: 'ref-tardio-1' } });
+    expect(res.status).toBe(200);
+    expect((await dataSource.getRepository(Pago).findOne({ where: { id: pagoId } }))?.estado).toBe('retenido');
+  });
+
+  it('crear un pago nuevo para una oferta con un pago sin_confirmar responde 409', async () => {
+    const { solicitudId, ofertaId } = await crearSolicitudConOferta('Bloqueo por sin_confirmar.');
+    await crearPago(solicitudId, ofertaId, 'sin_confirmar', 'ref-bloqueo-1');
+
+    const res = await request(app.getHttpServer())
+      .post('/pagos/boton')
+      .set('Authorization', `Bearer ${clienteToken}`)
+      .send({ ofertaId });
+    expect(res.status).toBe(409);
+    expect(res.body.message).toContain('Ya hay un pago en verificación');
+  });
+});

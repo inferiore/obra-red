@@ -8,6 +8,8 @@ import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { PagosService } from './pagos.service';
+import { esCandidatoSinConfirmar } from './candidato-sin-confirmar.util';
+import { MonitoreoPagosJob } from './monitoreo-pagos.job';
 import { Pago } from './pago.entity';
 import { Oferta } from '../ofertas/oferta.entity';
 import { Solicitud } from '../solicitudes/solicitud.entity';
@@ -22,9 +24,11 @@ describe('PagosService', () => {
     findOne: jest.Mock;
     create: jest.Mock;
     save: jest.Mock;
+    find: jest.Mock;
+    update: jest.Mock;
   };
-  let ofertasRepo: { findOne: jest.Mock };
-  let solicitudesRepo: { findOne: jest.Mock };
+  let ofertasRepo: { findOne: jest.Mock; find: jest.Mock };
+  let solicitudesRepo: { findOne: jest.Mock; find: jest.Mock };
   let paymentProvider: {
     crearIntento: jest.Mock;
     ejecutarPago: jest.Mock;
@@ -37,7 +41,7 @@ describe('PagosService', () => {
     verificarFirmaWebhook: jest.Mock;
   };
   let ofertasService: { aceptar: jest.Mock };
-  let notificacionesService: { crear: jest.Mock };
+  let notificacionesService: { crear: jest.Mock; notificarAdmins: jest.Mock };
   let configService: { get: jest.Mock };
 
   const diasAtras = (dias: number) => {
@@ -51,9 +55,11 @@ describe('PagosService', () => {
       findOne: jest.fn(),
       create: jest.fn((data) => data),
       save: jest.fn((data) => Promise.resolve({ id: 'pago-1', ...data })),
+      find: jest.fn().mockResolvedValue([]),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
-    ofertasRepo = { findOne: jest.fn() };
-    solicitudesRepo = { findOne: jest.fn() };
+    ofertasRepo = { findOne: jest.fn(), find: jest.fn().mockResolvedValue([]) };
+    solicitudesRepo = { findOne: jest.fn(), find: jest.fn().mockResolvedValue([]) };
     paymentProvider = {
       crearIntento: jest.fn().mockResolvedValue({ boldPaymentIntentId: 'pi_1' }),
       ejecutarPago: jest.fn().mockResolvedValue({ boldReferenceId: 'ref_1' }),
@@ -68,7 +74,10 @@ describe('PagosService', () => {
       verificarFirmaWebhook: jest.fn().mockReturnValue(false),
     };
     ofertasService = { aceptar: jest.fn().mockResolvedValue(undefined) };
-    notificacionesService = { crear: jest.fn().mockResolvedValue(undefined) };
+    notificacionesService = {
+      crear: jest.fn().mockResolvedValue(undefined),
+      notificarAdmins: jest.fn().mockResolvedValue(undefined),
+    };
     configService = { get: jest.fn().mockReturnValue('true') };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -451,7 +460,8 @@ describe('PagosService', () => {
       });
 
       expect(ofertasService.aceptar).toHaveBeenCalledWith('oferta-1');
-      expect(pagosRepo.save).toHaveBeenCalledWith(
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'pago-1' }),
         expect.objectContaining({ estado: 'retenido' }),
       );
     });
@@ -487,7 +497,8 @@ describe('PagosService', () => {
         where: { ordenId: 'orden-abc' },
       });
       expect(ofertasService.aceptar).toHaveBeenCalledWith('oferta-1');
-      expect(pagosRepo.save).toHaveBeenCalledWith(
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'pago-1' }),
         expect.objectContaining({
           boldReferenceId: 'payment-id-real-de-bold',
           estado: 'retenido',
@@ -539,7 +550,8 @@ describe('PagosService', () => {
         data: { payment_id: 'ref-1' },
       });
 
-      expect(pagosRepo.save).toHaveBeenCalledWith(
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'pago-1' }),
         expect.objectContaining({ estado: 'retenido' }),
       );
       expect(ofertasService.aceptar).toHaveBeenCalledWith('oferta-1');
@@ -578,11 +590,9 @@ describe('PagosService', () => {
       ).resolves.toBeUndefined();
 
       expect(ofertasService.aceptar).toHaveBeenCalledWith('oferta-1');
-      expect(pagosRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({ estado: 'pendiente_reconciliacion_manual' }),
-      );
-      expect(pagosRepo.save).not.toHaveBeenCalledWith(
-        expect.objectContaining({ estado: 'retenido' }),
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        { id: 'pago-1' },
+        { estado: 'pendiente_reconciliacion_manual' },
       );
       // El cobro sí ocurrió, pero la oferta nunca quedó confirmada — no
       // corresponde notificar "pago aprobado, oferta confirmada".
@@ -608,7 +618,8 @@ describe('PagosService', () => {
         data: { payment_id: 'ref-1' },
       });
 
-      expect(pagosRepo.save).toHaveBeenCalledWith(
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'pago-1' }),
         expect.objectContaining({ estado: 'rechazado' }),
       );
       expect(ofertasService.aceptar).not.toHaveBeenCalled();
@@ -638,7 +649,7 @@ describe('PagosService', () => {
       });
 
       expect(ofertasService.aceptar).not.toHaveBeenCalled();
-      expect(pagosRepo.save).not.toHaveBeenCalled();
+      expect(pagosRepo.update).not.toHaveBeenCalled();
       expect(notificacionesService.crear).not.toHaveBeenCalled();
     });
 
@@ -657,8 +668,436 @@ describe('PagosService', () => {
         data: { payment_id: 'ref-1' },
       });
 
-      expect(pagosRepo.save).not.toHaveBeenCalled();
+      expect(pagosRepo.update).not.toHaveBeenCalled();
       expect(ofertasService.aceptar).not.toHaveBeenCalled();
+    });
+  });
+  // ---------------------------------------------------------------------
+  // Monitoreo de pagos sin confirmar
+  // ---------------------------------------------------------------------
+  const haceMin = (min: number) => new Date(Date.now() - min * 60 * 1000);
+  const mkPago = (over: Record<string, any> = {}) => ({
+    id: 'pago-1',
+    solicitudId: 'solicitud-1',
+    ofertaId: 'oferta-1',
+    monto: 100000,
+    estado: 'pendiente',
+    metodo: 'api_pagos_en_linea',
+    boldReferenceId: 'ref-1',
+    createdAt: haceMin(20),
+    ...over,
+  });
+
+  describe('esCandidatoSinConfirmar', () => {
+    const ahora = new Date();
+    const c = (pago: any, otros: any[] = []) =>
+      esCandidatoSinConfirmar(pago as any, [pago, ...otros] as any, ahora);
+
+    it('api con boldReferenceId y más de 10 min es candidato', () => {
+      expect(c(mkPago())).toBe(true);
+    });
+    it('no es candidato con menos de 10 min', () => {
+      expect(c(mkPago({ createdAt: haceMin(5) }))).toBe(false);
+    });
+    it('api sin boldReferenceId es un intento abandonado', () => {
+      expect(c(mkPago({ boldReferenceId: undefined }))).toBe(false);
+    });
+    it('no es candidato si no está pendiente', () => {
+      expect(c(mkPago({ estado: 'sin_confirmar' }))).toBe(false);
+      expect(c(mkPago({ estado: 'retenido' }))).toBe(false);
+    });
+    it('boton: solo el pendiente más reciente de la oferta', () => {
+      const viejo = mkPago({ id: 'a', metodo: 'boton', boldReferenceId: undefined, createdAt: haceMin(40) });
+      const nuevo = mkPago({ id: 'b', metodo: 'boton', boldReferenceId: undefined, createdAt: haceMin(20) });
+      expect(c(viejo, [nuevo])).toBe(false);
+      expect(c(nuevo, [viejo])).toBe(true);
+    });
+    it('con otro pago retenido en la oferta se ignora, salvo que tenga boldReferenceId', () => {
+      const retenido = mkPago({ id: 'r', estado: 'retenido' });
+      expect(
+        c(mkPago({ metodo: 'boton', boldReferenceId: undefined }), [retenido]),
+      ).toBe(false);
+      expect(c(mkPago({ id: 'x', boldReferenceId: 'ref-x' }), [retenido])).toBe(true);
+    });
+  });
+
+  describe('validarOfertaParaPago: bloqueo por pago sin_confirmar', () => {
+    const preparar = () => {
+      ofertasRepo.findOne.mockResolvedValue({
+        id: 'oferta-1',
+        estado: 'pendiente',
+        createdAt: diasAtras(1),
+        solicitudId: 'solicitud-1',
+        precio: 100000,
+      });
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+      });
+      pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'sin_confirmar' }));
+    };
+    const mensaje =
+      'Ya hay un pago en verificación para esta oferta. Espera a que lo confirmemos antes de intentarlo de nuevo.';
+
+    it('crearIntento responde 409 con el mensaje exacto y no llama a Bold', async () => {
+      preparar();
+      await expect(
+        service.crearIntento({ ofertaId: 'oferta-1', deviceFingerprint: {} } as any, 'cliente1'),
+      ).rejects.toThrow(mensaje);
+      expect(paymentProvider.crearIntento).not.toHaveBeenCalled();
+    });
+
+    it('crearPagoBoton responde 409 y no crea el Pago', async () => {
+      preparar();
+      await expect(service.crearPagoBoton('oferta-1', 'cliente1')).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      expect(pagosRepo.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('marcarPagosSinConfirmar', () => {
+    beforeEach(() => {
+      solicitudesRepo.find.mockResolvedValue([
+        { id: 'solicitud-1', clienteUsername: 'cliente1' },
+      ]);
+      ofertasRepo.find.mockResolvedValue([
+        { id: 'oferta-1', trabajadorUsername: 'trabajador1' },
+      ]);
+    });
+
+    it('marca el candidato y notifica a admins, cliente y trabajador una vez', async () => {
+      const pago = mkPago();
+      pagosRepo.find.mockResolvedValue([pago]);
+
+      const n = await service.marcarPagosSinConfirmar();
+
+      expect(n).toBe(1);
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        { id: 'pago-1', estado: 'pendiente' },
+        { estado: 'sin_confirmar' },
+      );
+      expect(notificacionesService.notificarAdmins).toHaveBeenCalledTimes(1);
+      expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
+        'pago_sin_confirmar_admin',
+        expect.any(String),
+        'solicitud-1',
+        'pago',
+        'pago-1',
+      );
+      expect(notificacionesService.crear).toHaveBeenCalledWith(
+        'cliente1',
+        'pago_sin_confirmar',
+        expect.stringContaining('No lo reintentes'),
+        'solicitud-1',
+        'pago',
+        'pago-1',
+      );
+      expect(notificacionesService.crear).toHaveBeenCalledWith(
+        'trabajador1',
+        'pago_sin_confirmar',
+        expect.any(String),
+        'solicitud-1',
+        'pago',
+        'pago-1',
+      );
+    });
+
+    it('no marca ni notifica pagos no candidatos', async () => {
+      pagosRepo.find.mockResolvedValue([
+        mkPago({ boldReferenceId: undefined }),
+        mkPago({ id: 'reciente', createdAt: haceMin(2) }),
+      ]);
+
+      expect(await service.marcarPagosSinConfirmar()).toBe(0);
+      expect(pagosRepo.update).not.toHaveBeenCalled();
+      expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+    });
+
+    it('si otro proceso ya lo cambió (affected 0) no notifica', async () => {
+      pagosRepo.find.mockResolvedValue([mkPago()]);
+      pagosRepo.update.mockResolvedValue({ affected: 0 });
+
+      expect(await service.marcarPagosSinConfirmar()).toBe(0);
+      expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+      expect(notificacionesService.crear).not.toHaveBeenCalled();
+    });
+
+    it('no vuelve a marcar un pago ya sin_confirmar (la consulta solo trae pendientes)', async () => {
+      pagosRepo.find.mockResolvedValue([]);
+      expect(await service.marcarPagosSinConfirmar()).toBe(0);
+      expect(pagosRepo.find).toHaveBeenCalledWith({ where: { estado: 'pendiente' } });
+    });
+  });
+
+  describe('MonitoreoPagosJob', () => {
+    it('con el flag apagado o ausente no hace nada', async () => {
+      const marcar = jest.fn();
+      for (const valor of [undefined, 'false', 'TRUE', '1']) {
+        const cfg = { get: jest.fn().mockReturnValue(valor) };
+        await new MonitoreoPagosJob({ marcarPagosSinConfirmar: marcar } as any, cfg as any).ejecutar();
+      }
+      expect(marcar).not.toHaveBeenCalled();
+    });
+
+    it('con MONITOREO_PAGOS_ACTIVO=true delega en el service y no propaga errores', async () => {
+      const cfg = { get: jest.fn().mockReturnValue('true') };
+      const marcar = jest.fn().mockRejectedValue(new Error('boom'));
+      await expect(
+        new MonitoreoPagosJob({ marcarPagosSinConfirmar: marcar } as any, cfg as any).ejecutar(),
+      ).resolves.toBeUndefined();
+      expect(cfg.get).toHaveBeenCalledWith('MONITOREO_PAGOS_ACTIVO');
+      expect(marcar).toHaveBeenCalled();
+    });
+  });
+
+  describe('listarPorResolver', () => {
+    it('devuelve sin_confirmar + pendientes candidatos, más viejo primero, con cliente y trabajador', async () => {
+      const sinConf = mkPago({ id: 'a', estado: 'sin_confirmar', createdAt: haceMin(60) });
+      const cand = mkPago({ id: 'b', createdAt: haceMin(30) });
+      const abandonado = mkPago({ id: 'c', boldReferenceId: undefined, createdAt: haceMin(90) });
+      pagosRepo.find.mockImplementation(({ where }: any) => {
+        if (where.estado === 'sin_confirmar') return Promise.resolve([sinConf]);
+        if (where.estado === 'pendiente') return Promise.resolve([cand, abandonado]);
+        return Promise.resolve([sinConf, cand, abandonado]);
+      });
+      ofertasRepo.find.mockResolvedValue([{ id: 'oferta-1', trabajadorUsername: 'trabajador1' }]);
+      solicitudesRepo.find.mockResolvedValue([{ id: 'solicitud-1', clienteUsername: 'cliente1' }]);
+
+      const res = await service.listarPorResolver();
+
+      expect(res.map((r) => r.id)).toEqual(['a', 'b']);
+      expect(Object.keys(res[0]).sort()).toEqual(
+        [
+          'boldReferenceId', 'clienteUsername', 'createdAt', 'estado', 'id', 'metodo',
+          'monto', 'ofertaId', 'ordenId', 'solicitudId', 'trabajadorUsername',
+        ].sort(),
+      );
+      expect(res[0]).toMatchObject({ clienteUsername: 'cliente1', trabajadorUsername: 'trabajador1' });
+      expect(ofertasRepo.find).toHaveBeenCalledTimes(1);
+      expect(solicitudesRepo.find).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('resolverManual', () => {
+    beforeEach(() => {
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+      });
+    });
+
+    it('404 si el pago no existe', async () => {
+      pagosRepo.findOne.mockResolvedValue(null);
+      await expect(service.resolverManual('x', 'aprobado', 'admin1')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+
+    it('409 sin efectos si el pago no es sin_confirmar ni candidato', async () => {
+      for (const pago of [
+        mkPago({ estado: 'retenido' }),
+        mkPago({ createdAt: haceMin(2) }),
+        mkPago({ boldReferenceId: undefined }),
+      ]) {
+        pagosRepo.findOne.mockResolvedValue(pago);
+        pagosRepo.find.mockResolvedValue([pago]);
+        await expect(
+          service.resolverManual('pago-1', 'aprobado', 'admin1'),
+        ).rejects.toBeInstanceOf(ConflictException);
+      }
+      expect(pagosRepo.update).not.toHaveBeenCalled();
+      expect(ofertasService.aceptar).not.toHaveBeenCalled();
+    });
+
+    it('aprobado: reclama a retenido con auditoría, acepta la oferta y notifica pago_aprobado', async () => {
+      pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'sin_confirmar' }));
+
+      const res = await service.resolverManual('pago-1', 'aprobado', 'admin1');
+
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        { id: 'pago-1', estado: expect.anything() },
+        expect.objectContaining({
+          estado: 'retenido',
+          resueltoManualmentePor: 'admin1',
+          resolucionManual: 'aprobado',
+          resueltoManualmenteEn: expect.any(Date),
+        }),
+      );
+      expect(ofertasService.aceptar).toHaveBeenCalledWith('oferta-1');
+      expect(notificacionesService.crear).toHaveBeenCalledWith(
+        'cliente1', 'pago_aprobado', expect.any(String), 'solicitud-1', 'pago', 'pago-1',
+      );
+      expect(res.estado).toBe('retenido');
+    });
+
+    it('aprobado sobre un pendiente candidato también funciona', async () => {
+      const pago = mkPago();
+      pagosRepo.findOne.mockResolvedValue(pago);
+      pagosRepo.find.mockResolvedValue([pago]);
+
+      const res = await service.resolverManual('pago-1', 'aprobado', 'admin1');
+      expect(res.estado).toBe('retenido');
+    });
+
+    it('aprobado: si aceptar falla queda pendiente_reconciliacion_manual con la auditoría', async () => {
+      pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'sin_confirmar' }));
+      ofertasService.aceptar.mockRejectedValue(new Error('expirada'));
+
+      const res = await service.resolverManual('pago-1', 'aprobado', 'admin1');
+
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        { id: 'pago-1' },
+        { estado: 'pendiente_reconciliacion_manual' },
+      );
+      expect(res.estado).toBe('pendiente_reconciliacion_manual');
+      expect(res.resolucionManual).toBe('aprobado');
+      expect(notificacionesService.crear).not.toHaveBeenCalled();
+    });
+
+    it('rechazado: reclama a rechazado, no acepta oferta y notifica pago_rechazado', async () => {
+      pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'sin_confirmar' }));
+
+      const res = await service.resolverManual('pago-1', 'rechazado', 'admin1');
+
+      expect(res).toMatchObject({ estado: 'rechazado', resolucionManual: 'rechazado' });
+      expect(ofertasService.aceptar).not.toHaveBeenCalled();
+      expect(notificacionesService.crear).toHaveBeenCalledWith(
+        'cliente1', 'pago_rechazado', expect.any(String), 'solicitud-1', 'pago', 'pago-1',
+      );
+    });
+
+    it('carrera perdida (affected 0): 409 y sin efectos secundarios', async () => {
+      pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'sin_confirmar' }));
+      pagosRepo.update.mockResolvedValue({ affected: 0 });
+
+      await expect(
+        service.resolverManual('pago-1', 'aprobado', 'admin1'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(ofertasService.aceptar).not.toHaveBeenCalled();
+      expect(notificacionesService.crear).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('procesarWebhook sobre pagos sin_confirmar / resueltos manualmente', () => {
+    const rawBody = Buffer.from('{}');
+    const hook = (type: string, payment_id = 'ref-1') =>
+      service.procesarWebhook(rawBody, 'firma', { type, data: { payment_id } });
+
+    beforeEach(() => {
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+      });
+    });
+
+    it('un pago sin_confirmar se resuelve igual que uno pendiente', async () => {
+      pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'sin_confirmar' }));
+
+      await hook('SALE_APPROVED');
+
+      expect(ofertasService.aceptar).toHaveBeenCalledWith('oferta-1');
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ estado: 'retenido' }),
+      );
+    });
+
+    it('manual aprobado + SALE_APPROVED: idempotente, 200, guarda boldReferenceId si faltaba', async () => {
+      pagosRepo.findOne.mockResolvedValue(
+        mkPago({
+          estado: 'retenido',
+          boldReferenceId: undefined,
+          resueltoManualmentePor: 'admin1',
+          resolucionManual: 'aprobado',
+        }),
+      );
+
+      await hook('SALE_APPROVED', 'ref-nuevo');
+
+      expect(ofertasService.aceptar).not.toHaveBeenCalled();
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        { id: 'pago-1' },
+        { boldReferenceId: 'ref-nuevo' },
+      );
+      expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+    });
+
+    it('manual rechazado + SALE_REJECTED: se ignora sin tocar nada', async () => {
+      pagosRepo.findOne.mockResolvedValue(
+        mkPago({ estado: 'rechazado', resueltoManualmentePor: 'admin1', resolucionManual: 'rechazado' }),
+      );
+
+      await hook('SALE_REJECTED');
+
+      expect(pagosRepo.update).not.toHaveBeenCalled();
+      expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['aprobado', 'SALE_REJECTED', 'retenido'],
+      ['rechazado', 'SALE_APPROVED', 'rechazado'],
+    ])(
+      'manual %s + %s contradice: pendiente_reconciliacion_manual, conflictoWebhook, aviso a admins, sin aceptar ni revertir',
+      async (resolucion, tipo, estado) => {
+        pagosRepo.findOne.mockResolvedValue(
+          mkPago({ estado, resueltoManualmentePor: 'admin1', resolucionManual: resolucion }),
+        );
+
+        await expect(hook(tipo)).resolves.toBeUndefined();
+
+        expect(pagosRepo.update).toHaveBeenCalledWith(
+          { id: 'pago-1' },
+          expect.objectContaining({
+            estado: 'pendiente_reconciliacion_manual',
+            conflictoWebhook: tipo,
+          }),
+        );
+        expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
+          'pago_conflicto_webhook_admin',
+          expect.any(String),
+          'solicitud-1',
+          'pago',
+          'pago-1',
+        );
+        expect(ofertasService.aceptar).not.toHaveBeenCalled();
+      },
+    );
+
+    it('un webhook contradictorio repetido no vuelve a avisar', async () => {
+      pagosRepo.findOne.mockResolvedValue(
+        mkPago({
+          estado: 'pendiente_reconciliacion_manual',
+          resueltoManualmentePor: 'admin1',
+          resolucionManual: 'aprobado',
+          conflictoWebhook: 'SALE_REJECTED',
+        }),
+      );
+
+      await hook('SALE_REJECTED');
+
+      expect(pagosRepo.update).not.toHaveBeenCalled();
+      expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+    });
+
+    it('si el webhook pierde la carrera contra una resolución manual, recarga y aplica las reglas de conflicto', async () => {
+      pagosRepo.findOne
+        .mockResolvedValueOnce(mkPago({ estado: 'sin_confirmar' })) // lectura inicial
+        .mockResolvedValueOnce(
+          mkPago({ estado: 'retenido', resueltoManualmentePor: 'admin1', resolucionManual: 'aprobado' }),
+        ); // recarga
+      pagosRepo.update.mockResolvedValueOnce({ affected: 0 }); // reclamo perdido
+
+      await hook('SALE_REJECTED');
+
+      expect(ofertasService.aceptar).not.toHaveBeenCalled();
+      expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
+        'pago_conflicto_webhook_admin',
+        expect.any(String),
+        'solicitud-1',
+        'pago',
+        'pago-1',
+      );
     });
   });
 });

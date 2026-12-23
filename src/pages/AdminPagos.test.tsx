@@ -1,0 +1,134 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+
+const fetchPorResolverMock = vi.fn();
+const resolverManualMock = vi.fn();
+
+vi.mock("@/store/pagosStore", () => ({
+  usePagosStore: (selector: (s: unknown) => unknown) =>
+    selector({ fetchPorResolver: fetchPorResolverMock, resolverManual: resolverManualMock }),
+}));
+
+const toastMock = vi.fn();
+vi.mock("@/hooks/use-toast", () => ({
+  useToast: () => ({ toast: toastMock }),
+}));
+
+vi.mock("@/lib/apiClient", () => ({
+  ApiError: class ApiError extends Error {
+    status: number;
+    constructor(status = 400, message: string) {
+      super(message);
+      this.status = status;
+    }
+  },
+}));
+
+import AdminPagos from "@/pages/AdminPagos";
+import { ApiError as FakeApiError } from "@/lib/apiClient";
+
+const pago = (overrides = {}) => ({
+  id: "pago-1",
+  metodo: "boton",
+  estado: "sin_confirmar",
+  monto: 180000,
+  ordenId: "orden-abc",
+  boldReferenceId: null,
+  ofertaId: "oferta-1",
+  solicitudId: "sol-1",
+  clienteUsername: "cliente1",
+  trabajadorUsername: "trabajador1",
+  createdAt: new Date(Date.now() - 30 * 60000).toISOString(),
+  ...overrides,
+});
+
+const renderPage = () =>
+  render(
+    <MemoryRouter>
+      <AdminPagos />
+    </MemoryRouter>,
+  );
+
+describe("AdminPagos", () => {
+  beforeEach(() => {
+    fetchPorResolverMock.mockReset();
+    resolverManualMock.mockReset();
+    toastMock.mockReset();
+  });
+
+  it("lista los pagos con sus datos y link a la solicitud", async () => {
+    fetchPorResolverMock.mockResolvedValue([pago()]);
+    renderPage();
+
+    expect(await screen.findByText("cliente1")).toBeInTheDocument();
+    expect(screen.getByText("trabajador1")).toBeInTheDocument();
+    expect(screen.getByText(/180\.000/)).toBeInTheDocument();
+    expect(screen.getByText("30 min")).toBeInTheDocument();
+    expect(screen.getByText("Orden: orden-abc")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Ver solicitud" })).toHaveAttribute(
+      "href",
+      "/admin/solicitudes/sol-1",
+    );
+  });
+
+  it("estado vacío", async () => {
+    fetchPorResolverMock.mockResolvedValue([]);
+    renderPage();
+    expect(await screen.findByText("No hay pagos por resolver")).toBeInTheDocument();
+  });
+
+  it("confirmar aprobado llama a resolverManual, refetch y toast con el estado", async () => {
+    fetchPorResolverMock.mockResolvedValueOnce([pago()]).mockResolvedValueOnce([]);
+    resolverManualMock.mockResolvedValue({ id: "pago-1", estado: "retenido" });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Marcar aprobado" }));
+    const dialogo = await screen.findByRole("alertdialog");
+    expect(within(dialogo).getByText(/pasará a ejecución/)).toBeInTheDocument();
+    expect(resolverManualMock).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() => expect(resolverManualMock).toHaveBeenCalledWith("pago-1", "aprobado"));
+    await waitFor(() => expect(fetchPorResolverMock).toHaveBeenCalledTimes(2));
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ description: expect.stringContaining("retenido") }),
+    );
+    expect(await screen.findByText("No hay pagos por resolver")).toBeInTheDocument();
+  });
+
+  it("toast específico si queda pendiente_reconciliacion_manual", async () => {
+    fetchPorResolverMock.mockResolvedValue([pago()]);
+    resolverManualMock.mockResolvedValue({ id: "pago-1", estado: "pendiente_reconciliacion_manual" });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Marcar aprobado" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining("reconciliación manual") }),
+      ),
+    );
+  });
+
+  it("409: muestra el mensaje en un toast y refetch", async () => {
+    fetchPorResolverMock.mockResolvedValue([pago()]);
+    resolverManualMock.mockRejectedValue(new FakeApiError(409, "El pago ya no se puede resolver"));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Marcar rechazado" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: "El pago ya no se puede resolver",
+          variant: "destructive",
+        }),
+      ),
+    );
+    await waitFor(() => expect(fetchPorResolverMock).toHaveBeenCalledTimes(2));
+  });
+});

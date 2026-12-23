@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { NotificacionesService } from './notificaciones.service';
 import { Notificacion } from './notificacion.entity';
+import { User } from '../users/user.entity';
 
 describe('NotificacionesService', () => {
   let service: NotificacionesService;
@@ -13,7 +14,10 @@ describe('NotificacionesService', () => {
     findOne: jest.Mock;
   };
 
+  let usersRepo: { find: jest.Mock };
+
   beforeEach(async () => {
+    usersRepo = { find: jest.fn().mockResolvedValue([]) };
     notificacionesRepo = {
       create: jest.fn((data) => data),
       save: jest.fn((data) => Promise.resolve({ id: 'notificacion-1', ...data })),
@@ -25,6 +29,7 @@ describe('NotificacionesService', () => {
       providers: [
         NotificacionesService,
         { provide: getRepositoryToken(Notificacion), useValue: notificacionesRepo },
+        { provide: getRepositoryToken(User), useValue: usersRepo },
       ],
     }).compile();
 
@@ -91,6 +96,40 @@ describe('NotificacionesService', () => {
         object: 'oferta',
         objectId: 'oferta-1',
       });
+    });
+  });
+
+  describe('notificarAdmins', () => {
+    it('crea una notificación por cada usuario con rol admin', async () => {
+      usersRepo.find.mockResolvedValue([{ username: 'admin1' }, { username: 'admin2' }]);
+
+      await service.notificarAdmins('pago_sin_confirmar_admin', 'msg', 'solicitud-1', 'pago', 'pago-1');
+
+      expect(usersRepo.find).toHaveBeenCalledWith({ where: { role: 'admin' } });
+      expect(notificacionesRepo.create).toHaveBeenCalledTimes(2);
+      expect(notificacionesRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userUsername: 'admin2',
+          tipo: 'pago_sin_confirmar_admin',
+          objectId: 'pago-1',
+        }),
+      );
+    });
+
+    it('no propaga errores al buscar admins', async () => {
+      usersRepo.find.mockRejectedValue(new Error('db caída'));
+
+      await expect(service.notificarAdmins('t', 'm')).resolves.toBeUndefined();
+    });
+
+    it('si falla la notificación de un admin, sigue con los demás y no propaga', async () => {
+      usersRepo.find.mockResolvedValue([{ username: 'admin1' }, { username: 'admin2' }]);
+      notificacionesRepo.save
+        .mockRejectedValueOnce(new Error('falló'))
+        .mockResolvedValueOnce({ id: 'n2' });
+
+      await expect(service.notificarAdmins('t', 'm')).resolves.toBeUndefined();
+      expect(notificacionesRepo.save).toHaveBeenCalledTimes(2);
     });
   });
 

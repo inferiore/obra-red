@@ -14,6 +14,7 @@ import Perfil from "./pages/Perfil.tsx";
 import Terminos from "./pages/Terminos.tsx";
 import Privacidad from "./pages/Privacidad.tsx";
 import AdminSolicitudes from "./pages/AdminSolicitudes.tsx";
+import AdminPagos from "./pages/AdminPagos.tsx";
 import AdminSolicitudDetail from "./pages/AdminSolicitudDetail.tsx";
 
 const queryClient = new QueryClient();
@@ -60,6 +61,14 @@ const App = () => (
             element={
               <ProtectedRoute allow={["admin"]}>
                 <AdminSolicitudDetail />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/pagos"
+            element={
+              <ProtectedRoute allow={["admin"]}>
+                <AdminPagos />
               </ProtectedRoute>
             }
           />

@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
 import { Pago, PagoEstado } from './pago.entity';
 import { Oferta } from '../ofertas/oferta.entity';
@@ -22,6 +22,27 @@ import { BOTON_PAGO_ADAPTER } from './boton-pago.adapter';
 import type { BotonPagoAdapterInterface } from './boton-pago.adapter';
 import { CrearIntentoDto } from './dto/crear-intento.dto';
 import { EjecutarPagoDto } from './dto/ejecutar-pago.dto';
+import { esCandidatoSinConfirmar } from './candidato-sin-confirmar.util';
+
+export interface PagoPorResolver {
+  id: string;
+  metodo: Pago['metodo'];
+  estado: PagoEstado;
+  monto: number;
+  ordenId: string | null;
+  boldReferenceId: string | null;
+  ofertaId: string;
+  solicitudId: string;
+  clienteUsername: string | null;
+  trabajadorUsername: string | null;
+  createdAt: Date;
+}
+
+interface AuditoriaManual {
+  resueltoManualmentePor: string;
+  resueltoManualmenteEn: Date;
+  resolucionManual: 'aprobado' | 'rechazado';
+}
 
 // Estados en los que un pago ya tuvo un desenlace definitivo — un evento de
 // webhook repetido sobre un pago en uno de estos estados se ignora (idempotencia).
@@ -87,6 +108,14 @@ export class PagosService {
     if (!oferta) throw new NotFoundException('Oferta no encontrada');
     if (oferta.estado !== 'pendiente') {
       throw new ConflictException('Esta oferta ya no está disponible para pagar');
+    }
+    const enVerificacion = await this.pagosRepo.findOne({
+      where: { ofertaId, estado: 'sin_confirmar' },
+    });
+    if (enVerificacion) {
+      throw new ConflictException(
+        'Ya hay un pago en verificación para esta oferta. Espera a que lo confirmemos antes de intentarlo de nuevo.',
+      );
     }
     if (estaExpirada(oferta.createdAt)) {
       throw new ConflictException('Esta oferta ya expiró y no puede pagarse');
@@ -315,23 +344,64 @@ export class PagosService {
       );
       return;
     }
+    if (pago.resueltoManualmentePor) {
+      await this.manejarWebhookTrasResolucionManual(pago, tipo, paymentId);
+      return;
+    }
     if (ESTADOS_TERMINALES.includes(pago.estado)) {
       // Idempotencia: ya se procesó un evento terminal para este pago.
       return;
     }
 
-    if (tipo === 'SALE_APPROVED') {
-      // El cobro ya ocurrió — `aceptar()` va primero y sin dejar que su
-      // excepción se propague: si falla (oferta ya expiró por el tiempo que
-      // tardó el webhook, oferta/solicitud ya no existe, etc.), el pago NO
-      // debe quedar en 'retenido' (un estado terminal que bloquearía
-      // cualquier reintento futuro vía el guard de idempotencia) sin que
-      // nadie se entere. Se marca 'pendiente_reconciliacion_manual' en su
-      // lugar y se responde 200 igual — Bold reintentar no arregla un
-      // problema que no es suyo (la oferta ya no es aceptable).
+    if (tipo !== 'SALE_APPROVED' && tipo !== 'SALE_REJECTED') {
+      this.logger.log(`Webhook de Bold ignorado (type=${tipo})`);
+      return;
+    }
+
+    const { gano } = await this.aplicarResultado(
+      pago,
+      tipo === 'SALE_APPROVED' ? 'aprobado' : 'rechazado',
+    );
+    if (!gano) {
+      // Perdió la carrera contra otro webhook o contra una resolución manual:
+      // se recarga y se aplican las reglas de "ya resuelto".
+      const actual = await this.pagosRepo.findOne({ where: { id: pago.id } });
+      if (actual?.resueltoManualmentePor) {
+        await this.manejarWebhookTrasResolucionManual(actual, tipo, paymentId);
+      }
+    }
+  }
+
+  // Lógica única de SALE_APPROVED / SALE_REJECTED, usada por el webhook y por
+  // la resolución manual de un admin. El "reclamo" es un UPDATE condicional
+  // (solo si el pago sigue en pendiente/sin_confirmar) y se mira `affected`:
+  // solo un camino puede ganar; el otro recibe gano=false y no hace nada.
+  private async aplicarResultado(
+    pago: Pago,
+    resultado: 'aprobado' | 'rechazado',
+    auditoria?: AuditoriaManual,
+  ): Promise<{ gano: boolean; pago: Pago }> {
+    const estadoReclamo: PagoEstado = resultado === 'aprobado' ? 'retenido' : 'rechazado';
+    const cambios: Partial<Pago> = {
+      estado: estadoReclamo,
+      ...(pago.boldReferenceId ? { boldReferenceId: pago.boldReferenceId } : {}),
+      ...(auditoria ?? {}),
+    };
+    const reclamo = await this.pagosRepo.update(
+      { id: pago.id, estado: In<PagoEstado>(['pendiente', 'sin_confirmar']) },
+      cambios,
+    );
+    if (reclamo.affected !== 1) return { gano: false, pago };
+    Object.assign(pago, cambios);
+
+    if (resultado === 'aprobado') {
+      // El cobro ya ocurrió — `aceptar()` no deja propagar su excepción: si
+      // falla (oferta expirada por la demora, oferta/solicitud inexistente,
+      // etc.) el pago pasa a 'pendiente_reconciliacion_manual' y no se
+      // notifica "oferta confirmada". Se responde OK igual — reintentar no
+      // arregla un problema que no es de Bold.
       try {
         await this.ofertasService.aceptar(pago.ofertaId);
-        pago.estado = 'retenido';
       } catch (err) {
         this.logger.error(
           `No se pudo aceptar la oferta tras un pago aprobado (pagoId=${pago.id}, ofertaId=${pago.ofertaId}): ${
@@ -339,33 +409,29 @@ export class PagosService {
           }`,
           err instanceof Error ? err.stack : undefined,
         );
+        await this.pagosRepo.update(
+          { id: pago.id },
+          { estado: 'pendiente_reconciliacion_manual' },
+        );
         pago.estado = 'pendiente_reconciliacion_manual';
+        return { gano: true, pago };
       }
-      await this.pagosRepo.save(pago);
+    }
 
-      if (pago.estado === 'retenido') {
-        const solicitud = await this.solicitudesRepo.findOne({
-          where: { id: pago.solicitudId },
-        });
-        if (solicitud) {
-          await this.notificar(
-            solicitud.clienteUsername,
-            'pago_aprobado',
-            'Tu pago fue aprobado y la oferta quedó confirmada',
-            solicitud.id,
-            'pago',
-            pago.id,
-          );
-        }
-      }
-    } else if (tipo === 'SALE_REJECTED') {
-      pago.estado = 'rechazado';
-      await this.pagosRepo.save(pago);
-
-      const solicitud = await this.solicitudesRepo.findOne({
-        where: { id: pago.solicitudId },
-      });
-      if (solicitud) {
+    const solicitud = await this.solicitudesRepo.findOne({
+      where: { id: pago.solicitudId },
+    });
+    if (solicitud) {
+      if (resultado === 'aprobado') {
+        await this.notificar(
+          solicitud.clienteUsername,
+          'pago_aprobado',
+          'Tu pago fue aprobado y la oferta quedó confirmada',
+          solicitud.id,
+          'pago',
+          pago.id,
+        );
+      } else {
         await this.notificar(
           solicitud.clienteUsername,
           'pago_rechazado',
@@ -375,8 +441,207 @@ export class PagosService {
           pago.id,
         );
       }
-    } else {
-      this.logger.log(`Webhook de Bold ignorado (type=${tipo})`);
     }
+    return { gano: true, pago };
+  }
+
+  // Webhook sobre un pago que un admin ya resolvió a mano: si coincide se
+  // ignora (idempotente); si contradice se marca para reconciliación manual y
+  // se avisa a los admins, sin tocar oferta/solicitud. Siempre responde OK.
+  private async manejarWebhookTrasResolucionManual(
+    pago: Pago,
+    tipo: string | undefined,
+    paymentId: string | undefined,
+  ): Promise<void> {
+    if (tipo !== 'SALE_APPROVED' && tipo !== 'SALE_REJECTED') {
+      this.logger.log(`Webhook de Bold ignorado (type=${tipo})`);
+      return;
+    }
+    const coincide =
+      (tipo === 'SALE_APPROVED' && pago.resolucionManual === 'aprobado') ||
+      (tipo === 'SALE_REJECTED' && pago.resolucionManual === 'rechazado');
+
+    if (coincide) {
+      if (paymentId && !pago.boldReferenceId) {
+        await this.pagosRepo.update({ id: pago.id }, { boldReferenceId: paymentId });
+      }
+      return;
+    }
+
+    if (pago.conflictoWebhook) return; // conflicto ya registrado y avisado
+
+    this.logger.error(
+      `Webhook ${tipo} contradice la resolución manual '${pago.resolucionManual}' hecha por ${pago.resueltoManualmentePor} (pagoId=${pago.id}, ofertaId=${pago.ofertaId})`,
+    );
+    await this.pagosRepo.update(
+      { id: pago.id },
+      {
+        estado: 'pendiente_reconciliacion_manual',
+        conflictoWebhook: tipo,
+        ...(paymentId && !pago.boldReferenceId ? { boldReferenceId: paymentId } : {}),
+      },
+    );
+    await this.notificacionesService.notificarAdmins(
+      'pago_conflicto_webhook_admin',
+      `Bold envió ${tipo} para un pago que ya se resolvió manualmente como ${pago.resolucionManual}. Requiere reconciliación manual en Pagos sin confirmar.`,
+      pago.solicitudId,
+      'pago',
+      pago.id,
+    );
+  }
+
+  // Pagos `pendiente` que cumplen las reglas de candidato (misma función pura
+  // que usan el listado y resolver-manual). Los pendientes son pocos, así que
+  // se filtra en memoria en vez de comparar fechas en SQL (formato de fecha de
+  // SQLite vs. Date de JS).
+  private async cargarCandidatos(
+    ahora: Date,
+  ): Promise<{ candidatos: Pago[] }> {
+    const pendientes = await this.pagosRepo.find({ where: { estado: 'pendiente' } });
+    if (pendientes.length === 0) return { candidatos: [] };
+
+    const ofertaIds = [...new Set(pendientes.map((p) => p.ofertaId))];
+    const delasOfertas = await this.pagosRepo.find({
+      where: { ofertaId: In(ofertaIds) },
+    });
+    const porOferta = new Map<string, Pago[]>();
+    for (const p of delasOfertas) {
+      const lista = porOferta.get(p.ofertaId) ?? [];
+      lista.push(p);
+      porOferta.set(p.ofertaId, lista);
+    }
+    const candidatos = pendientes.filter((p) =>
+      esCandidatoSinConfirmar(p, porOferta.get(p.ofertaId) ?? [p], ahora),
+    );
+    return { candidatos };
+  }
+
+  // Detector (lo invoca MonitoreoPagosJob). Nunca decide el desenlace del
+  // cobro: solo marca sin_confirmar y notifica, una sola vez por pago (el
+  // UPDATE condicional pendiente -> sin_confirmar es lo que evita repetir).
+  async marcarPagosSinConfirmar(ahora: Date = new Date()): Promise<number> {
+    const { candidatos } = await this.cargarCandidatos(ahora);
+    if (candidatos.length === 0) return 0;
+
+    const ofertas = await this.ofertasRepo.find({
+      where: { id: In([...new Set(candidatos.map((p) => p.ofertaId))]) },
+    });
+    const solicitudes = await this.solicitudesRepo.find({
+      where: { id: In([...new Set(candidatos.map((p) => p.solicitudId))]) },
+    });
+    const trabajadorPorOferta = new Map(ofertas.map((o) => [o.id, o.trabajadorUsername]));
+    const clientePorSolicitud = new Map(
+      solicitudes.map((s) => [s.id, s.clienteUsername]),
+    );
+
+    let marcados = 0;
+    for (const pago of candidatos) {
+      try {
+        const res = await this.pagosRepo.update(
+          { id: pago.id, estado: 'pendiente' },
+          { estado: 'sin_confirmar' },
+        );
+        if (res.affected !== 1) continue;
+        marcados++;
+
+        await this.notificacionesService.notificarAdmins(
+          'pago_sin_confirmar_admin',
+          'Un pago lleva más de 10 minutos sin confirmación de Bold. Revísalo en Pagos sin confirmar.',
+          pago.solicitudId,
+          'pago',
+          pago.id,
+        );
+        const cliente = clientePorSolicitud.get(pago.solicitudId);
+        if (cliente) {
+          await this.notificar(
+            cliente,
+            'pago_sin_confirmar',
+            'Estamos verificando tu pago con la pasarela. No lo reintentes para evitar un doble cobro; te avisaremos cuando se confirme.',
+            pago.solicitudId,
+            'pago',
+            pago.id,
+          );
+        }
+        const trabajador = trabajadorPorOferta.get(pago.ofertaId);
+        if (trabajador) {
+          await this.notificar(
+            trabajador,
+            'pago_sin_confirmar',
+            'El pago del cliente para tu oferta está en verificación; te avisaremos cuando se confirme.',
+            pago.solicitudId,
+            'pago',
+            pago.id,
+          );
+        }
+      } catch (err) {
+        this.logger.error(
+          `No se pudo marcar el pago ${pago.id} como sin_confirmar`,
+          err instanceof Error ? err.stack : err,
+        );
+      }
+    }
+    return marcados;
+  }
+
+  async listarPorResolver(): Promise<PagoPorResolver[]> {
+    const ahora = new Date();
+    const sinConfirmar = await this.pagosRepo.find({ where: { estado: 'sin_confirmar' } });
+    const { candidatos } = await this.cargarCandidatos(ahora);
+    const pagos = [...sinConfirmar, ...candidatos].sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+    );
+    if (pagos.length === 0) return [];
+
+    const ofertas = await this.ofertasRepo.find({
+      where: { id: In([...new Set(pagos.map((p) => p.ofertaId))]) },
+    });
+    const solicitudes = await this.solicitudesRepo.find({
+      where: { id: In([...new Set(pagos.map((p) => p.solicitudId))]) },
+    });
+    const trabajadorPorOferta = new Map(ofertas.map((o) => [o.id, o.trabajadorUsername]));
+    const clientePorSolicitud = new Map(
+      solicitudes.map((s) => [s.id, s.clienteUsername]),
+    );
+
+    return pagos.map((p) => ({
+      id: p.id,
+      metodo: p.metodo,
+      estado: p.estado,
+      monto: p.monto,
+      ordenId: p.ordenId ?? null,
+      boldReferenceId: p.boldReferenceId ?? null,
+      ofertaId: p.ofertaId,
+      solicitudId: p.solicitudId,
+      clienteUsername: clientePorSolicitud.get(p.solicitudId) ?? null,
+      trabajadorUsername: trabajadorPorOferta.get(p.ofertaId) ?? null,
+      createdAt: p.createdAt,
+    }));
+  }
+
+  async resolverManual(
+    pagoId: string,
+    resultado: 'aprobado' | 'rechazado',
+    adminUsername: string,
+  ): Promise<Pago> {
+    const pago = await this.pagosRepo.findOne({ where: { id: pagoId } });
+    if (!pago) throw new NotFoundException('Pago no encontrado');
+
+    const noResoluble = new ConflictException(
+      'Este pago no está pendiente de resolución manual',
+    );
+    if (pago.estado === 'pendiente') {
+      const delaOferta = await this.pagosRepo.find({ where: { ofertaId: pago.ofertaId } });
+      if (!esCandidatoSinConfirmar(pago, delaOferta, new Date())) throw noResoluble;
+    } else if (pago.estado !== 'sin_confirmar') {
+      throw noResoluble;
+    }
+
+    const { gano, pago: actualizado } = await this.aplicarResultado(pago, resultado, {
+      resueltoManualmentePor: adminUsername,
+      resueltoManualmenteEn: new Date(),
+      resolucionManual: resultado,
+    });
+    if (!gano) throw noResoluble;
+    return actualizado;
   }
 }

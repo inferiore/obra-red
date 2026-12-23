@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { Bell, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -42,7 +43,10 @@ const resolverDialogTipo = (tipo: string, role?: UserRole): DialogTipo => {
   }
 };
 
+const TIPOS_ADMIN_PAGOS = ["pago_sin_confirmar_admin", "pago_conflicto_webhook_admin"];
+
 export const NotificacionesMenu = () => {
+  const navigate = useNavigate();
   const items = useNotificacionesStore((s) => s.items);
   const noLeidas = useNotificacionesStore((s) => s.noLeidas);
   const fetchAll = useNotificacionesStore((s) => s.fetchAll);
@@ -64,6 +68,11 @@ export const NotificacionesMenu = () => {
   const handleClick = async (n: Notificacion) => {
     if (cargandoId) return;
     if (!n.leido) marcarLeida(n.id);
+
+    if (TIPOS_ADMIN_PAGOS.includes(n.tipo)) {
+      navigate("/admin/pagos");
+      return;
+    }
 
     if (!n.solicitudId) return;
 

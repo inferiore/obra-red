@@ -396,9 +396,14 @@ const Dashboard = () => {
                   chat y resuélvelas.
                 </p>
               </div>
-              <Button size="lg" onClick={() => navigate("/admin/solicitudes")}>
-                Ir al panel de solicitudes
-              </Button>
+              <div className="flex flex-col sm:flex-row gap-2 justify-center">
+                <Button size="lg" onClick={() => navigate("/admin/solicitudes")}>
+                  Ir al panel de solicitudes
+                </Button>
+                <Button size="lg" variant="outline" onClick={() => navigate("/admin/pagos")}>
+                  Pagos sin confirmar
+                </Button>
+              </div>
             </CardContent>
           </Card>
         ) : (

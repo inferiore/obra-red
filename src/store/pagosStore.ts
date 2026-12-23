@@ -13,7 +13,25 @@ export type PagoEstado =
   | "retenido"
   | "liberado"
   | "reembolsado"
-  | "pendiente_reconciliacion_manual";
+  | "pendiente_reconciliacion_manual"
+  | "sin_confirmar";
+
+export type ResultadoManual = "aprobado" | "rechazado";
+
+// Fila de GET /pagos/admin/por-resolver (solo admin).
+export interface PagoPorResolver {
+  id: string;
+  metodo: "api_pagos_en_linea" | "boton";
+  estado: PagoEstado;
+  monto: number;
+  ordenId: string | null;
+  boldReferenceId: string | null;
+  ofertaId: string;
+  solicitudId: string;
+  clienteUsername: string;
+  trabajadorUsername: string;
+  createdAt: string;
+}
 
 export interface TarjetaDatos {
   numero: string;
@@ -44,6 +62,11 @@ interface PagosState {
   ) => Promise<void>;
   consultarEstado: (pagoId: string) => Promise<PagoEstado>;
   crearPagoBoton: (ofertaId: string) => Promise<DatosBotonPago>;
+  fetchPorResolver: () => Promise<PagoPorResolver[]>;
+  resolverManual: (
+    pagoId: string,
+    resultado: ResultadoManual
+  ) => Promise<{ id: string; estado: PagoEstado }>;
 }
 
 const authToken = () => useAuthStore.getState().token;
@@ -83,6 +106,16 @@ export const usePagosStore = create<PagosState>()(() => ({
     apiFetch<DatosBotonPago>("/pagos/boton", {
       method: "POST",
       body: { ofertaId },
+      token: authToken(),
+    }),
+
+  fetchPorResolver: () =>
+    apiFetch<PagoPorResolver[]>("/pagos/admin/por-resolver", { token: authToken() }),
+
+  resolverManual: (pagoId, resultado) =>
+    apiFetch<{ id: string; estado: PagoEstado }>(`/pagos/${pagoId}/resolver-manual`, {
+      method: "PATCH",
+      body: { resultado },
       token: authToken(),
     }),
 }));

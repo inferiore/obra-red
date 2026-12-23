@@ -1,14 +1,51 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Notificacion } from './notificacion.entity';
+import { User } from '../users/user.entity';
 
 @Injectable()
 export class NotificacionesService {
+  private readonly logger = new Logger(NotificacionesService.name);
+
   constructor(
     @InjectRepository(Notificacion)
     private readonly notificacionesRepo: Repository<Notificacion>,
+    @InjectRepository(User)
+    private readonly usersRepo: Repository<User>,
   ) {}
+
+  // Notifica a todos los usuarios con rol admin. Resiliente: cualquier error
+  // (al buscar admins o al crear una notificación) se loguea y nunca se
+  // propaga, para no romper el flujo de pagos que la invoca.
+  async notificarAdmins(
+    tipo: string,
+    mensaje: string,
+    solicitudId?: string,
+    object?: string,
+    objectId?: string,
+  ): Promise<void> {
+    let admins: User[];
+    try {
+      admins = await this.usersRepo.find({ where: { role: 'admin' } });
+    } catch (err) {
+      this.logger.error(
+        `No se pudo buscar admins para la notificación '${tipo}'`,
+        err instanceof Error ? err.stack : err,
+      );
+      return;
+    }
+    for (const admin of admins) {
+      try {
+        await this.crear(admin.username, tipo, mensaje, solicitudId, object, objectId);
+      } catch (err) {
+        this.logger.error(
+          `No se pudo crear la notificación '${tipo}' para el admin ${admin.username}`,
+          err instanceof Error ? err.stack : err,
+        );
+      }
+    }
+  }
 
   crear(
     userUsername: string,

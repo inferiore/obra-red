@@ -5,16 +5,20 @@ import {
   Headers,
   HttpCode,
   Param,
+  Patch,
   Post,
   Req,
   UseGuards,
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../auth/roles.guard';
+import { Roles } from '../auth/roles.decorator';
 import { JwtPayload } from '../auth/jwt-payload.interface';
 import { PagosService } from './pagos.service';
 import { CrearIntentoDto } from './dto/crear-intento.dto';
 import { EjecutarPagoDto } from './dto/ejecutar-pago.dto';
+import { ResolverManualDto } from './dto/resolver-manual.dto';
 import { CrearPagoBotonDto } from './dto/crear-pago-boton.dto';
 
 @Controller('pagos')
@@ -36,6 +40,26 @@ export class PagosController {
     @Req() req: { user: JwtPayload },
   ) {
     return this.pagosService.crearPagoBoton(dto.ofertaId, req.user.username);
+  }
+
+  // Declarada antes de las rutas con `:id` para que 'admin' no se interprete
+  // como un id.
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Get('admin/por-resolver')
+  listarPorResolver() {
+    return this.pagosService.listarPorResolver();
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Patch(':id/resolver-manual')
+  resolverManual(
+    @Param('id') id: string,
+    @Body() dto: ResolverManualDto,
+    @Req() req: { user: JwtPayload },
+  ) {
+    return this.pagosService.resolverManual(id, dto.resultado, req.user.username);
   }
 
   @UseGuards(JwtAuthGuard)
