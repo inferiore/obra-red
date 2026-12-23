@@ -140,10 +140,13 @@ export class OfertasService {
     if (solicitud.estado !== 'publicado') {
       throw new ConflictException('Esta solicitud ya no está disponible para recibir ofertas');
     }
-    const yaOfertoPendiente = await this.ofertasRepo.findOne({
+    const pendientes = await this.ofertasRepo.find({
       where: { solicitudId: dto.solicitudId, trabajadorUsername, estado: 'pendiente' },
     });
-    if (yaOfertoPendiente) {
+    // Una oferta 'pendiente' que ya expiró no cuenta — queda invisible en todos
+    // lados (findBySolicitud/findBySolicitudIds la filtran), así que no debe
+    // bloquear al trabajador de enviar una nueva.
+    if (pendientes.some((o) => !estaExpirada(o.createdAt))) {
       throw new ConflictException('Ya tienes una oferta pendiente en esta solicitud');
     }
     const oferta = this.ofertasRepo.create({ ...dto, trabajadorUsername });

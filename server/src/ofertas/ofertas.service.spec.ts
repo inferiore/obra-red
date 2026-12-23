@@ -83,22 +83,25 @@ describe('OfertasService', () => {
       expect(ofertasRepo.findOne).not.toHaveBeenCalled();
     });
 
-    it('lanza ConflictException si el trabajador ya tiene una oferta pendiente en la solicitud', async () => {
+    it('lanza ConflictException si el trabajador ya tiene una oferta pendiente vigente en la solicitud', async () => {
       solicitudesRepo.findOne.mockResolvedValue({
         id: 'solicitud-1',
         estado: 'publicado',
       });
-      ofertasRepo.findOne.mockResolvedValue({
-        id: 'oferta-existente',
-        solicitudId: 'solicitud-1',
-        trabajadorUsername,
-        estado: 'pendiente',
-      });
+      ofertasRepo.find.mockResolvedValue([
+        {
+          id: 'oferta-existente',
+          solicitudId: 'solicitud-1',
+          trabajadorUsername,
+          estado: 'pendiente',
+          createdAt: new Date(),
+        },
+      ]);
 
       await expect(service.crear(dto, trabajadorUsername)).rejects.toThrow(
         ConflictException,
       );
-      expect(ofertasRepo.findOne).toHaveBeenCalledWith({
+      expect(ofertasRepo.find).toHaveBeenCalledWith({
         where: {
           solicitudId: dto.solicitudId,
           trabajadorUsername,
@@ -114,8 +117,34 @@ describe('OfertasService', () => {
         estado: 'publicado',
       });
       // La consulta filtra por estado: 'pendiente', así que una oferta rechazada
-      // no debe aparecer aquí — el mock refleja ese comportamiento devolviendo null.
-      ofertasRepo.findOne.mockResolvedValue(null);
+      // no debe aparecer aquí — el mock refleja ese comportamiento devolviendo [].
+      ofertasRepo.find.mockResolvedValue([]);
+
+      const resultado = await service.crear(dto, trabajadorUsername);
+
+      expect(resultado).toMatchObject({
+        ...dto,
+        trabajadorUsername,
+      });
+      expect(ofertasRepo.save).toHaveBeenCalled();
+    });
+
+    it('permite crear una nueva oferta si la única previa del trabajador sigue "pendiente" pero ya expiró', async () => {
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        estado: 'publicado',
+      });
+      const hace5Dias = new Date();
+      hace5Dias.setDate(hace5Dias.getDate() - 5);
+      ofertasRepo.find.mockResolvedValue([
+        {
+          id: 'oferta-expirada',
+          solicitudId: 'solicitud-1',
+          trabajadorUsername,
+          estado: 'pendiente',
+          createdAt: hace5Dias,
+        },
+      ]);
 
       const resultado = await service.crear(dto, trabajadorUsername);
 
