@@ -1,26 +1,72 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { File } from './files.entity';
 import { In, Repository } from 'typeorm';
 import * as fs from 'fs';
 import * as path from 'path';
+import { Solicitud } from '../solicitudes/solicitud.entity';
+import { JwtPayload } from '../auth/jwt-payload.interface';
+import { POLITICA_FILES } from './files-policy';
+
+export type AccionFiles = 'listar' | 'subir';
+
 @Injectable()
 export class FilesService {
   constructor(
     @InjectRepository(File) private readonly filesRepo: Repository<File>,
+    @InjectRepository(Solicitud)
+    private readonly solicitudesRepo: Repository<Solicitud>,
   ) {}
 
-  async find(object: string, objectId: string): Promise<File[]> {
+  async autorizar(
+    accion: AccionFiles,
+    user: JwtPayload,
+    object: string,
+    objectId: string,
+  ): Promise<void> {
+    // Query/body pueden llegar como array (?object[]=...): solo se aceptan strings.
+    if (typeof object !== 'string' || (objectId !== undefined && typeof objectId !== 'string')) {
+      throw new BadRequestException('Parámetros de archivo inválidos');
+    }
+    const politica = Object.prototype.hasOwnProperty.call(POLITICA_FILES, object)
+      ? POLITICA_FILES[object]
+      : undefined;
+    if (!politica) throw new BadRequestException('Tipo de archivo desconocido');
+    if (!objectId) throw new NotFoundException('Solicitud no encontrada');
+
+    const solicitud = await this.solicitudesRepo.findOne({
+      where: { id: politica.resolverSolicitudId(objectId) },
+    });
+    if (!solicitud) throw new NotFoundException('Solicitud no encontrada');
+
+    const permitido =
+      accion === 'listar'
+        ? politica.puedeListar(user, solicitud)
+        : politica.puedeSubir(user, solicitud);
+    if (!permitido) {
+      throw new ForbiddenException('No tienes permiso para esta acción sobre los archivos');
+    }
+  }
+
+  async find(user: JwtPayload, object: string, objectId: string): Promise<File[]> {
+    await this.autorizar('listar', user, object, objectId);
     const ofertasRepo = this.filesRepo.find({
       where: { object, objectId },
     });
     return ofertasRepo;
   }
   async store(
+    user: JwtPayload,
     object: string,
     objectId: string,
     files: Array<Express.Multer.File>,
   ) {
+    await this.autorizar('subir', user, object, objectId);
     const videosCount = files.filter((file) =>
       file.mimetype?.startsWith('video/'),
     ).length;
@@ -48,7 +94,7 @@ export class FilesService {
     await this.deleteFiles(files);
   }
 
-  private async deleteFiles(filenames: string[]) {
+  async deleteFiles(filenames: string[]) {
     const deletePromises = filenames.map((filename) =>
       fs.promises
         .unlink(path.join('./uploads', path.basename(filename)))

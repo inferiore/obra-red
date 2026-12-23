@@ -1,10 +1,27 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { In } from 'typeorm';
 import * as fs from 'fs';
 import { FilesService } from './files.service';
 import { File } from './files.entity';
+import { Solicitud } from '../solicitudes/solicitud.entity';
+import { JwtPayload } from '../auth/jwt-payload.interface';
+import { POLITICA_FILES } from './files-policy';
+
+const user = (role: JwtPayload['role'], username: string): JwtPayload => ({
+  sub: username,
+  username,
+  role,
+  name: username,
+});
+const dueno = user('cliente', 'cli');
+const asignado = user('trabajador', 'trab');
+const ajeno = user('trabajador', 'otro');
+const clienteAjeno = user('cliente', 'cli2');
+const admin = user('admin', 'adm');
+const solicitudBase = (estado: string) =>
+  ({ id: 'sol-1', clienteUsername: 'cli', trabajadorAsignado: 'trab', estado }) as unknown as Solicitud;
 
 describe('FilesService', () => {
   let service: FilesService;
@@ -15,6 +32,7 @@ describe('FilesService', () => {
     findBy: jest.Mock;
     delete: jest.Mock;
   };
+  let solicitudesRepo: { findOne: jest.Mock };
   let unlinkSpy: jest.SpiedFunction<typeof fs.promises.unlink>;
 
   beforeEach(async () => {
@@ -26,6 +44,7 @@ describe('FilesService', () => {
       delete: jest.fn().mockResolvedValue(undefined),
     };
 
+    solicitudesRepo = { findOne: jest.fn().mockResolvedValue(solicitudBase('ejecucion')) };
     unlinkSpy = jest
       .spyOn(fs.promises, 'unlink')
       .mockResolvedValue(undefined);
@@ -34,6 +53,7 @@ describe('FilesService', () => {
       providers: [
         FilesService,
         { provide: getRepositoryToken(File), useValue: filesRepo },
+        { provide: getRepositoryToken(Solicitud), useValue: solicitudesRepo },
       ],
     }).compile();
 
@@ -49,7 +69,7 @@ describe('FilesService', () => {
       const rows = [{ id: 'file-1', object: 'solicitud', objectId: 'sol-1' }];
       filesRepo.find.mockResolvedValue(rows);
 
-      const resultado = await service.find('solicitud', 'sol-1');
+      const resultado = await service.find(dueno, 'solicitud', 'sol-1');
 
       expect(filesRepo.find).toHaveBeenCalledWith({
         where: { object: 'solicitud', objectId: 'sol-1' },
@@ -67,7 +87,7 @@ describe('FilesService', () => {
         },
       ] as Express.Multer.File[];
 
-      await service.store('solicitud', 'sol-1', files);
+      await service.store(dueno, 'solicitud', 'sol-1', files);
 
       expect(filesRepo.create).toHaveBeenCalledWith([
         {
@@ -95,7 +115,7 @@ describe('FilesService', () => {
         { filename: 'b.png', path: 'uploads/b.png' },
       ] as Express.Multer.File[];
 
-      await service.store('solicitud', 'sol-1', files);
+      await service.store(dueno, 'solicitud', 'sol-1', files);
 
       const registrosCreados = filesRepo.create.mock.calls[0][0];
       expect(registrosCreados).toHaveLength(2);
@@ -113,7 +133,7 @@ describe('FilesService', () => {
         { filename: 'video1.mp4', path: 'uploads/video1.mp4', mimetype: 'video/mp4' },
       ] as Express.Multer.File[];
 
-      await service.store('correccion', 'cor-1', files);
+      await service.store(dueno, 'correccion', 'cor-1', files);
 
       const registrosCreados = filesRepo.create.mock.calls[0][0];
       expect(registrosCreados).toHaveLength(3);
@@ -126,10 +146,104 @@ describe('FilesService', () => {
         { filename: 'video2.mov', path: 'uploads/video2.mov', mimetype: 'video/quicktime' },
       ] as Express.Multer.File[];
 
-      await expect(service.store('correccion', 'cor-1', files)).rejects.toThrow(
+      await expect(service.store(dueno, 'correccion', 'cor-1', files)).rejects.toThrow(
         new BadRequestException('Solo se permite un video por envío'),
       );
       expect(filesRepo.create).not.toHaveBeenCalled();
+      expect(filesRepo.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('autorizar (matriz tipo x rol x acción)', () => {
+    const tipos = Object.keys(POLITICA_FILES);
+
+    it('cubre los 6 tipos conocidos', () => {
+      expect(tipos.sort()).toEqual(
+        [
+          'correccion',
+          'evidencia-antes',
+          'evidencia-despues',
+          'evidencia-disputa',
+          'evidencia-durante',
+          'solicitud',
+        ].sort(),
+      );
+    });
+
+    it('400 con object desconocido (incluye claves de Object.prototype)', async () => {
+      await expect(service.autorizar('listar', dueno, 'foo', 'sol-1')).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.autorizar('listar', dueno, 'constructor', 'sol-1')).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('404 si la solicitud no existe (o está soft-deleted)', async () => {
+      solicitudesRepo.findOne.mockResolvedValue(null);
+      await expect(service.autorizar('listar', dueno, 'solicitud', 'x')).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    const puede = async (accion: 'listar' | 'subir', u: JwtPayload, object: string, estado = 'ejecucion') => {
+      solicitudesRepo.findOne.mockResolvedValue(solicitudBase(estado));
+      try {
+        await service.autorizar(accion, u, object, 'sol-1');
+        return true;
+      } catch (e) {
+        if (e instanceof ForbiddenException) return false;
+        throw e;
+      }
+    };
+
+    const evidencias = ['evidencia-antes', 'evidencia-durante', 'evidencia-despues'];
+
+    it.each([...evidencias, 'evidencia-disputa', 'correccion'])('listar %s: dueño/asignado/admin sí; ajenos no', async (object) => {
+      expect(await puede('listar', dueno, object)).toBe(true);
+      expect(await puede('listar', asignado, object)).toBe(true);
+      expect(await puede('listar', admin, object)).toBe(true);
+      expect(await puede('listar', ajeno, object)).toBe(false);
+      expect(await puede('listar', clienteAjeno, object)).toBe(false);
+      // aunque la solicitud esté publicada, solo 'solicitud' es visible a cualquier trabajador
+      expect(await puede('listar', ajeno, object, 'publicado')).toBe(false);
+    });
+
+    it('listar solicitud: partes y admin sí; trabajador cualquiera solo en publicado', async () => {
+      expect(await puede('listar', dueno, 'solicitud')).toBe(true);
+      expect(await puede('listar', asignado, 'solicitud')).toBe(true);
+      expect(await puede('listar', admin, 'solicitud')).toBe(true);
+      expect(await puede('listar', ajeno, 'solicitud', 'publicado')).toBe(true);
+      expect(await puede('listar', ajeno, 'solicitud', 'ejecucion')).toBe(false);
+      expect(await puede('listar', clienteAjeno, 'solicitud', 'publicado')).toBe(false);
+    });
+
+    it.each(['solicitud', 'correccion'])('subir %s: solo cliente dueño', async (object) => {
+      expect(await puede('subir', dueno, object, 'borrador')).toBe(true);
+      expect(await puede('subir', clienteAjeno, object)).toBe(false);
+      expect(await puede('subir', asignado, object)).toBe(false);
+      expect(await puede('subir', ajeno, object)).toBe(false);
+      expect(await puede('subir', admin, object)).toBe(false);
+    });
+
+    it.each(evidencias)('subir %s: solo trabajador asignado', async (object) => {
+      expect(await puede('subir', asignado, object)).toBe(true);
+      expect(await puede('subir', ajeno, object)).toBe(false);
+      expect(await puede('subir', dueno, object)).toBe(false);
+      expect(await puede('subir', admin, object)).toBe(false);
+    });
+
+    it('subir evidencia-disputa: dueño o asignado; admin y ajenos no', async () => {
+      expect(await puede('subir', dueno, 'evidencia-disputa')).toBe(true);
+      expect(await puede('subir', asignado, 'evidencia-disputa')).toBe(true);
+      expect(await puede('subir', admin, 'evidencia-disputa')).toBe(false);
+      expect(await puede('subir', ajeno, 'evidencia-disputa')).toBe(false);
+      expect(await puede('subir', clienteAjeno, 'evidencia-disputa')).toBe(false);
+    });
+
+    it('trabajador sin asignado no coincide con solicitud sin trabajadorAsignado', async () => {
+      solicitudesRepo.findOne.mockResolvedValue({ ...solicitudBase('publicado'), trabajadorAsignado: undefined });
+      await expect(service.autorizar('subir', ajeno, 'evidencia-antes', 'sol-1')).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('find y store no tocan el repo de archivos si la autorización falla', async () => {
+      await expect(service.find(ajeno, 'evidencia-disputa', 'sol-1')).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(service.store(ajeno, 'solicitud', 'sol-1', [])).rejects.toBeInstanceOf(ForbiddenException);
+      expect(filesRepo.find).not.toHaveBeenCalled();
       expect(filesRepo.save).not.toHaveBeenCalled();
     });
   });
