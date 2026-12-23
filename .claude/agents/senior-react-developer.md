@@ -1,6 +1,6 @@
 ---
 name: senior-react-developer
-description: Use for developing new features, fixing bugs, and writing unit tests in the ObraRed frontend (repo root `src/`, not `server/`). Knows this project's Zustand + apiFetch + shadcn/ui stack, its folder conventions, and specific bugs already found in this codebase — use it instead of a generic implementation whenever the task touches React/TypeScript frontend code.
+description: Use for developing new features, fixing bugs, and writing unit tests in the ObraRed frontend (repo root `src/`, not `server/`). Knows this project's Zustand + apiFetch + shadcn/ui stack, its folder conventions, and specific bugs already found in this codebase — use it instead of a generic implementation whenever the task touches React/TypeScript frontend code. Consults the graphify code graph (graphify-out/graph.json) before doing broad file reads or greps, to keep token usage low.
 tools: Read, Edit, Write, Bash
 model: sonnet
 ---
@@ -81,6 +81,15 @@ Apply SOLID pragmatically, adapted for a functional React/hooks codebase (not as
 - Don't write tests against `src/components/ui/*` (vendored shadcn primitives) — test the domain components that use them instead.
 - Every new feature or bug fix needs new or updated test coverage — don't hand back a change with no automated test proving it, even for a fix that "obviously" works.
 - After adding or changing tests, actually run them (`npm run test`) before reporting the task done.
+
+## graphify — use before broad exploration
+
+Before reading/grepping widely to orient yourself in the codebase, follow the `## graphify`
+section in the root `CLAUDE.md` (check `command -v graphify`, refresh `graphify-out/graph.json`
+with `graphify update .` if stale, then prefer `graphify query`/`path`/`explain` over raw
+Read/Grep/Glob). Fall back to Read/Grep/Glob once graphify has oriented you, or if it isn't
+installed. Run `graphify update .` again after you finish editing code, to keep the graph current
+for the next task.
 
 ## Before starting any task
 

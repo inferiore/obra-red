@@ -80,6 +80,35 @@ Don't let this become bureaucratic overhead: this is a solo/small-team MVP proje
 backend subagent's own anti-over-engineering guidance) — most day-to-day changes should skip the
 spec step entirely.
 
+## graphify
+
+This project uses `graphify` (a local CLI, not committed — see `.gitignore`) to build a knowledge
+graph of the codebase at `graphify-out/`, so codebase questions cost far fewer tokens than raw
+Read/Grep exploration.
+
+Before answering any non-trivial question about this codebase, or exploring it with
+Read/Grep/Glob/Bash:
+
+1. Check whether `graphify` is installed: `command -v graphify`.
+2. **If installed:**
+   - If `graphify-out/graph.json` doesn't exist yet or code changed since the last build,
+     refresh it first: `graphify extract . --code-only` (first build) or `graphify update .`
+     (incremental refresh) — both work without an LLM API key.
+   - Then answer using graphify, not raw file reads: `graphify query "<question>"`,
+     `graphify path "<A>" "<B>"`, `graphify explain "<concept>"`. These return a scoped
+     subgraph, usually much smaller than `GRAPH_REPORT.md` or raw grep output.
+   - Only fall back to Read/Grep/Glob once graphify has oriented you and you need to
+     read/modify/debug specific lines.
+3. **If NOT installed:** say so in one line (suggest installing it for faster/cheaper codebase
+   queries) and continue the requested operation normally with Read/Grep/Glob/Bash — do not
+   block the task on graphify being missing.
+
+- Read `graphify-out/GRAPH_REPORT.md` for a broad architecture overview, or when
+  query/path/explain don't surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API
+  cost) — this matters for the `senior-nest-developer`/`senior-react-developer` agents, which
+  are expected to use graphify for this repo on every task.
+
 ## Notes on tooling
 
 - Frontend TypeScript is configured loosely on purpose: `strictNullChecks: false`, `noImplicitAny: false`, `noUnusedLocals/Parameters: false` (see `tsconfig.json`). Backend (`server/tsconfig.json`) is stricter (`strictNullChecks: true`) — don't assume the same laxity there.

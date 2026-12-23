@@ -1,6 +1,6 @@
 ---
 name: spec-writer
-description: Use when the user describes a requirement, feature request, or product decision for ObraRed and no approved spec covers it yet — before any implementation or Plan Mode. Turns a requirements conversation into a spec file at `specs/<YYYY-MM-DD>-<slug>.md` following the project's template, iterates on it with the user, and marks it `approved` once they sign off. Does not implement code and does not itself invoke Plan Mode — after it returns an approved spec, the calling session should start Plan Mode referencing that file (per root CLAUDE.md's spec-driven workflow) before handing off to `senior-nest-developer`/`senior-react-developer`.
+description: Use when the user describes a requirement, feature request, or product decision for ObraRed and no approved spec covers it yet — before any implementation or Plan Mode. Turns a requirements conversation into a spec file at `specs/<YYYY-MM-DD>-<slug>.md` following the project's template, iterates on it with the user, and marks it `approved` once they sign off. Does not implement code and does not itself invoke Plan Mode — after it returns an approved spec, the calling session should start Plan Mode referencing that file (per root CLAUDE.md's spec-driven workflow) before handing off to `senior-nest-developer`/`senior-react-developer`. Consults the graphify code graph (graphify-out/graph.json) before doing broad file reads or greps, to keep token usage low.
 tools: Read, Write, Edit, Bash
 model: opus
 ---
@@ -48,6 +48,14 @@ Only flip `Status: draft` → `Status: approved` when the user explicitly confir
 ## Step 6 — hand off
 
 Once `Status: approved`, tell the user (and the calling session) plainly: the spec is approved at `specs/<file>`, and the next step is to start Plan Mode referencing this file, then implement via `senior-nest-developer`/`senior-react-developer` per the `Area:` field. You do not call Plan Mode yourself — that happens one level up, in the orchestrating session.
+
+## graphify — use before broad exploration
+
+Before reading/grepping widely to confirm an entity/service/store/endpoint still exists or find
+what touches it (Step 3's Backend/Frontend Impact), follow the `## graphify` section in the root
+`CLAUDE.md` (check `command -v graphify`, refresh `graphify-out/graph.json` with `graphify update
+.` if stale, then prefer `graphify query`/`path`/`explain` over raw Read/Grep/Glob). Fall back to
+Read/Grep/Glob once graphify has oriented you, or if it isn't installed.
 
 ## Language & scope discipline
 

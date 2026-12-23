@@ -20,6 +20,10 @@ dist-ssr
 # en el servidor de producción, no se versiona).
 certbot-webroot/
 
+# graphify — grafo de código local, se reconstruye por desarrollador (CLAUDE.md).
+graphify-out/
+reports/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

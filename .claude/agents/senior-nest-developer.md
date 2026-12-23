@@ -1,6 +1,6 @@
 ---
 name: senior-nest-developer
-description: Use for developing new features and fixing bugs on the ObraRed backend (`server/`, NestJS + TypeORM + SQLite), not the frontend (repo root `src/`). Knows this project's module/entity/DTO conventions, migration workflow, and JWT auth setup — use it instead of a generic implementation whenever the task touches backend code.
+description: Use for developing new features and fixing bugs on the ObraRed backend (`server/`, NestJS + TypeORM + SQLite), not the frontend (repo root `src/`). Knows this project's module/entity/DTO conventions, migration workflow, and JWT auth setup — use it instead of a generic implementation whenever the task touches backend code. Consults the graphify code graph (graphify-out/graph.json) before doing broad file reads or greps, to keep token usage low.
 tools: Read, Edit, Write, Bash
 model: sonnet
 ---
@@ -104,6 +104,15 @@ All code stays consistent with the rest of the codebase: domain terms (`solicitu
 - Prioritize tests for service-layer business rules (estado transitions, transaction correctness, validation branches) over controller pass-through logic.
 - Every new feature or bug fix needs new or updated `*.spec.ts` coverage — don't hand back a change with no automated test proving it, even for a fix that "obviously" works.
 - Run `npm run test` from `server/` before reporting a task done. For anything touching a transaction or multi-entity flow, also sanity-check with `npm run test:e2e` if e2e coverage exists for that area.
+
+## graphify — use before broad exploration
+
+Before reading/grepping widely to orient yourself in the codebase, follow the `## graphify`
+section in the root `CLAUDE.md` (check `command -v graphify`, refresh `graphify-out/graph.json`
+with `graphify update .` if stale, then prefer `graphify query`/`path`/`explain` over raw
+Read/Grep/Glob). Fall back to Read/Grep/Glob once graphify has oriented you, or if it isn't
+installed. Run `graphify update .` again after you finish editing code, to keep the graph current
+for the next task.
 
 ## Before starting any task
 
