@@ -172,7 +172,15 @@ const AdminPagos = () => {
                   {pagos.map((p) => (
                     <tr key={p.id} className="border-b last:border-0 align-top">
                       <td className="p-3 whitespace-nowrap">{antiguedad(p.createdAt)}</td>
-                      <td className="p-3 whitespace-nowrap font-medium">{formatCOP(p.monto)}</td>
+                      <td className="p-3 whitespace-nowrap">
+                        <div className="font-medium">{formatCOP(p.monto)}</div>
+                        <div className="text-xs text-muted-foreground">
+                          Base: {formatCOP(p.montoBase)}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          Tarifa: {formatCOP(p.tarifaServicio)}
+                        </div>
+                      </td>
                       <td className="p-3">{METODO_LABELS[p.metodo] ?? p.metodo}</td>
                       <td className="p-3 text-xs break-all">
                         <div>Orden: {p.ordenId ?? "—"}</div>

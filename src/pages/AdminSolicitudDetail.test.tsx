@@ -38,6 +38,8 @@ const solicitudEnDisputa: Solicitud = {
   createdAt: "2026-09-01T00:00:00.000Z",
 };
 
+let pagoRespuesta: unknown = null;
+
 const renderDetalle = () =>
   render(
     <MemoryRouter initialEntries={["/admin/solicitudes/sol-1"]}>
@@ -49,11 +51,20 @@ const renderDetalle = () =>
 
 describe("AdminSolicitudDetail", () => {
   beforeEach(() => {
+    pagoRespuesta = {
+      id: "pago-1",
+      estado: "retenido",
+      metodo: "boton",
+      monto: 189000,
+      montoBase: 180000,
+      tarifaServicio: 9000,
+    };
     mockedApiFetch.mockReset();
     mockedApiFetch.mockImplementation(async (path: string, options?: { method?: string }) => {
       if (options?.method === "PATCH" && path === "/solicitudes/sol-1/resolver-disputa") {
         return { ...solicitudEnDisputa, estado: "ejecucion" };
       }
+      if (path === "/pagos/admin/por-solicitud/sol-1") return pagoRespuesta;
       if (path === "/solicitudes/sol-1") return solicitudEnDisputa;
       if (path.startsWith("/ofertas")) return [];
       if (path === "/solicitudes/sol-1/mensajes") return [];
@@ -68,6 +79,20 @@ describe("AdminSolicitudDetail", () => {
     useSolicitudesStore.setState({ solicitudes: [solicitudEnDisputa], loading: false });
     useOfertasStore.setState({ bySolicitud: {} });
     useMensajesStore.setState({ bySolicitud: {}, conversaciones: [] });
+  });
+
+  it("muestra el desglose del pago (precio base, tarifa y total)", async () => {
+    renderDetalle();
+    const caja = await screen.findByTestId("pago-desglose");
+    expect(caja).toHaveTextContent(/Precio base.*180\.000/);
+    expect(caja).toHaveTextContent(/Tarifa de servicio.*9\.000/);
+    expect(caja).toHaveTextContent(/Total.*189\.000/);
+  });
+
+  it("muestra 'Sin pago registrado' cuando no hay pago", async () => {
+    pagoRespuesta = null;
+    renderDetalle();
+    expect(await screen.findByText("Sin pago registrado")).toBeInTheDocument();
   });
 
   it("muestra las acciones de resolver disputa cuando la solicitud está en disputa", async () => {

@@ -32,7 +32,9 @@ const pago = (overrides = {}) => ({
   id: "pago-1",
   metodo: "boton",
   estado: "sin_confirmar",
-  monto: 180000,
+  monto: 189000,
+  montoBase: 180000,
+  tarifaServicio: 9000,
   ordenId: "orden-abc",
   boldReferenceId: null,
   ofertaId: "oferta-1",
@@ -63,7 +65,9 @@ describe("AdminPagos", () => {
 
     expect(await screen.findByText("cliente1")).toBeInTheDocument();
     expect(screen.getByText("trabajador1")).toBeInTheDocument();
-    expect(screen.getByText(/180\.000/)).toBeInTheDocument();
+    expect(screen.getByText(/189\.000/)).toBeInTheDocument();
+    expect(screen.getByText(/Base: .*180\.000/)).toBeInTheDocument();
+    expect(screen.getByText(/Tarifa: .*9\.000/)).toBeInTheDocument();
     expect(screen.getByText("30 min")).toBeInTheDocument();
     expect(screen.getByText("Orden: orden-abc")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Ver solicitud" })).toHaveAttribute(

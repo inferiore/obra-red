@@ -12,6 +12,10 @@ export interface Oferta {
   trabajosCompletados: number;
   verificado: boolean;
   precio: number;
+  // Solo lectura, calculados por el backend (nunca recalcular en el frontend).
+  tarifaServicioPorcentaje: number;
+  tarifaServicio: number;
+  totalCliente: number;
   tiempoEstimadoDias: number | null;
   fechaInicio: string | null;
   mensaje: string;

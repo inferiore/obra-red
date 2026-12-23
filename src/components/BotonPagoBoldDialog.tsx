@@ -39,6 +39,9 @@ const formatCOP = (n: number) =>
     maximumFractionDigits: 0,
   }).format(n);
 
+const formatPorcentaje = (n: number) =>
+  new Intl.NumberFormat("es-CO", { maximumFractionDigits: 2 }).format(n);
+
 const tipoLabel = (tipo: string) =>
   TIPOS_TRABAJO.find((t) => t.value === tipo)?.label ?? tipo;
 
@@ -159,7 +162,9 @@ export const BotonPagoBoldDialog = ({
 
   if (!solicitud || !oferta) return null;
 
-  const total = oferta.precio;
+  // Montos calculados por el backend; coincide con el amount de POST /pagos/boton.
+  const total = oferta.totalCliente ?? oferta.precio;
+  const tieneTarifa = (oferta.tarifaServicio ?? 0) > 0;
 
   // El clic en el botón embebido de Bold abre su propio checkout; desde
   // aquí no sabemos si el cliente completó el pago dentro de esa UI, así
@@ -216,8 +221,23 @@ export const BotonPagoBoldDialog = ({
 
                   <Separator className="my-3" />
 
+                  {tieneTarifa && (
+                    <div className="space-y-1 mb-3 text-sm">
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Precio del trabajador</span>
+                        <span>{formatCOP(oferta.precio)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">
+                          Tarifa de servicio ObraRed ({formatPorcentaje(oferta.tarifaServicioPorcentaje)}%)
+                        </span>
+                        <span>{formatCOP(oferta.tarifaServicio)}</span>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex items-end justify-between">
-                    <span className="text-sm text-muted-foreground">Total a pagar</span>
+                    <span className="text-sm text-muted-foreground">{tieneTarifa ? "Total" : "Total a pagar"}</span>
                     <span className="text-2xl sm:text-3xl font-bold text-primary">
                       {formatCOP(total)}
                     </span>

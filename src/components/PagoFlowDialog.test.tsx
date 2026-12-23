@@ -64,6 +64,9 @@ const oferta: Oferta = {
   trabajosCompletados: 12,
   verificado: true,
   precio: 180000,
+  tarifaServicioPorcentaje: 0,
+  tarifaServicio: 0,
+  totalCliente: 180000,
   tiempoEstimadoDias: 3,
   fechaInicio: "2026-09-05",
   mensaje: "Puedo empezar pronto",
@@ -96,6 +99,39 @@ describe("PagoFlowDialog", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("con tarifa > 0 muestra el desglose del backend y el total (precio + tarifa)", () => {
+    render(
+      <PagoFlowDialog
+        solicitud={solicitud}
+        oferta={{ ...oferta, tarifaServicioPorcentaje: 5, tarifaServicio: 9000, totalCliente: 189000 }}
+        open
+        onOpenChange={() => {}}
+        onPagoCompletado={() => {}}
+      />,
+    );
+    expect(screen.getByText("Precio del trabajador")).toBeInTheDocument();
+    expect(screen.getByText(/^\$\s?180\.000$/)).toBeInTheDocument();
+    expect(screen.getByText("Tarifa de servicio ObraRed (5%)")).toBeInTheDocument();
+    expect(screen.getByText(/^\$\s?9\.000$/)).toBeInTheDocument();
+    expect(screen.getByText("Total")).toBeInTheDocument();
+    expect(screen.getByText(/189\.000/)).toBeInTheDocument();
+  });
+
+  it("con tarifa = 0 muestra solo el total, sin desglose", () => {
+    render(
+      <PagoFlowDialog
+        solicitud={solicitud}
+        oferta={oferta}
+        open
+        onOpenChange={() => {}}
+        onPagoCompletado={() => {}}
+      />,
+    );
+    expect(screen.queryByText("Precio del trabajador")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Tarifa de servicio/)).not.toBeInTheDocument();
+    expect(screen.getByText("Total a pagar")).toBeInTheDocument();
   });
 
   it("mantiene el botón de pagar deshabilitado con datos de tarjeta incompletos/invalidos", () => {

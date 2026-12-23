@@ -108,6 +108,75 @@ describe('PagosService', () => {
       );
     });
 
+    it('cobra precio + tarifa con el snapshot de la oferta y guarda el desglose', async () => {
+      ofertasRepo.findOne.mockResolvedValue({
+        id: 'oferta-1',
+        estado: 'pendiente',
+        createdAt: diasAtras(1),
+        solicitudId: 'solicitud-1',
+        precio: 150000,
+        tarifaServicioPorcentaje: 1,
+      });
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+      });
+
+      await service.crearIntento(dto, 'cliente1');
+
+      expect(paymentProvider.crearIntento).toHaveBeenCalledWith(
+        expect.objectContaining({ monto: 151500 }),
+      );
+      expect(pagosRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ monto: 151500, montoBase: 150000, tarifaServicio: 1500 }),
+      );
+    });
+
+    it('redondea la tarifa hacia arriba (150050 -> 1501 / 151551)', async () => {
+      ofertasRepo.findOne.mockResolvedValue({
+        id: 'oferta-1',
+        estado: 'pendiente',
+        createdAt: diasAtras(1),
+        solicitudId: 'solicitud-1',
+        precio: 150050,
+        tarifaServicioPorcentaje: 1,
+      });
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+      });
+
+      await service.crearIntento(dto, 'cliente1');
+
+      expect(pagosRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ monto: 151551, montoBase: 150050, tarifaServicio: 1501 }),
+      );
+    });
+
+    it('una oferta pre-lanzamiento (0%) se cobra exactamente a precio', async () => {
+      ofertasRepo.findOne.mockResolvedValue({
+        id: 'oferta-1',
+        estado: 'pendiente',
+        createdAt: diasAtras(1),
+        solicitudId: 'solicitud-1',
+        precio: 150000,
+        tarifaServicioPorcentaje: 0,
+      });
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+      });
+
+      await service.crearIntento(dto, 'cliente1');
+
+      expect(paymentProvider.crearIntento).toHaveBeenCalledWith(
+        expect.objectContaining({ monto: 150000 }),
+      );
+      expect(pagosRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ monto: 150000, montoBase: 150000, tarifaServicio: 0 }),
+      );
+    });
+
     it('lanza ConflictException si la oferta no está pendiente', async () => {
       ofertasRepo.findOne.mockResolvedValue({
         id: 'oferta-1',
@@ -263,6 +332,39 @@ describe('PagosService', () => {
         description: expect.any(String),
       });
       expect(paymentProvider.crearIntento).not.toHaveBeenCalled();
+    });
+
+    it('con tarifa, firma y devuelve el total (la firma va sobre el total, no sobre el precio)', async () => {
+      ofertasRepo.findOne.mockResolvedValue({
+        id: 'oferta-1',
+        estado: 'pendiente',
+        createdAt: diasAtras(1),
+        solicitudId: 'solicitud-1',
+        precio: 150000,
+        tarifaServicioPorcentaje: 1,
+      });
+
+      const resultado = await service.crearPagoBoton('oferta-1', 'cliente1');
+
+      expect(botonPagoAdapter.prepararDatosBoton).toHaveBeenCalledWith(
+        expect.objectContaining({ monto: 151500 }),
+      );
+      expect(pagosRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ monto: 151500, montoBase: 150000, tarifaServicio: 1500 }),
+      );
+      expect(resultado.amount).toBe(151500);
+    });
+
+    it('una oferta pre-lanzamiento (0%) se firma y cobra a precio', async () => {
+      const resultado = await service.crearPagoBoton('oferta-1', 'cliente1');
+
+      expect(botonPagoAdapter.prepararDatosBoton).toHaveBeenCalledWith(
+        expect.objectContaining({ monto: 230000 }),
+      );
+      expect(pagosRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ monto: 230000, montoBase: 230000, tarifaServicio: 0 }),
+      );
+      expect(resultado.amount).toBe(230000);
     });
 
     it('el orderId respondido coincide con el ordenId guardado en el Pago', async () => {
@@ -870,12 +972,38 @@ describe('PagosService', () => {
       expect(Object.keys(res[0]).sort()).toEqual(
         [
           'boldReferenceId', 'clienteUsername', 'createdAt', 'estado', 'id', 'metodo',
-          'monto', 'ofertaId', 'ordenId', 'solicitudId', 'trabajadorUsername',
+          'monto', 'montoBase', 'ofertaId', 'ordenId', 'solicitudId', 'tarifaServicio',
+          'trabajadorUsername',
         ].sort(),
       );
       expect(res[0]).toMatchObject({ clienteUsername: 'cliente1', trabajadorUsername: 'trabajador1' });
       expect(ofertasRepo.find).toHaveBeenCalledTimes(1);
       expect(solicitudesRepo.find).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('desgloseAdminPorSolicitud', () => {
+    it('devuelve el desglose del pago de la solicitud', async () => {
+      pagosRepo.findOne.mockResolvedValue(
+        mkPago({ id: 'p1', monto: 151500, montoBase: 150000, tarifaServicio: 1500 }),
+      );
+
+      const res = await service.desgloseAdminPorSolicitud('solicitud-1');
+
+      expect(res).toEqual({
+        id: 'p1',
+        estado: 'pendiente',
+        metodo: 'api_pagos_en_linea',
+        monto: 151500,
+        montoBase: 150000,
+        tarifaServicio: 1500,
+      });
+    });
+
+    it('devuelve null si la solicitud no tiene pago', async () => {
+      pagosRepo.findOne.mockResolvedValue(null);
+
+      expect(await service.desgloseAdminPorSolicitud('solicitud-1')).toBeNull();
     });
   });
 

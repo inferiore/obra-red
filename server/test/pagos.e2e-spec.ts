@@ -366,7 +366,8 @@ describe('POST /pagos/boton (e2e)', () => {
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({
       apiKey: process.env.BOLD_BOTON_IDENTITY_KEY,
-      amount: 230000,
+      // Oferta nueva con la tarifa por defecto (1%): 230000 + 2300.
+      amount: 232300,
       currency: 'COP',
     });
     expect(res.body.orderId).toBeTruthy();
@@ -382,6 +383,9 @@ describe('POST /pagos/boton (e2e)', () => {
       estado: 'pendiente',
       metodo: 'boton',
       ordenId: res.body.orderId,
+      monto: 232300,
+      montoBase: 230000,
+      tarifaServicio: 2300,
     });
   });
 
@@ -452,7 +456,9 @@ describe('Pagos sin confirmar: admin (e2e)', () => {
   ): Promise<string> => {
     const repo = dataSource.getRepository(Pago);
     const guardado = await repo.save(
-      repo.create({ solicitudId, ofertaId, monto: 230000, estado, boldReferenceId }),
+      repo.create({
+        solicitudId, ofertaId, monto: 230000, montoBase: 230000, tarifaServicio: 0, estado, boldReferenceId,
+      }),
     );
     return guardado.id;
   };
@@ -493,6 +499,37 @@ describe('Pagos sin confirmar: admin (e2e)', () => {
     expect(resolver.status).toBe(403);
   });
 
+  it('GET /pagos/admin/por-solicitud/:id: 403 a no-admin, null sin pago y desglose con pago', async () => {
+    const prohibido = await request(app.getHttpServer())
+      .get('/pagos/admin/por-solicitud/x')
+      .set('Authorization', `Bearer ${clienteToken}`);
+    expect(prohibido.status).toBe(403);
+
+    const { solicitudId, ofertaId } = await crearSolicitudConOferta('Desglose admin por solicitud.');
+    const sinPago = await request(app.getHttpServer())
+      .get(`/pagos/admin/por-solicitud/${solicitudId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(sinPago.status).toBe(200);
+    // Nest serializa null como cuerpo vacío (supertest lo ve como {}).
+    expect(sinPago.text).toBe('');
+
+    const repo = dataSource.getRepository(Pago);
+    const pago = await repo.save(
+      repo.create({
+        solicitudId, ofertaId, monto: 232300, montoBase: 230000, tarifaServicio: 2300,
+        estado: 'retenido', boldReferenceId: 'ref-desglose',
+      }),
+    );
+    const conPago = await request(app.getHttpServer())
+      .get(`/pagos/admin/por-solicitud/${solicitudId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(conPago.status).toBe(200);
+    expect(conPago.body).toEqual({
+      id: pago.id, estado: 'retenido', metodo: 'api_pagos_en_linea',
+      monto: 232300, montoBase: 230000, tarifaServicio: 2300,
+    });
+  });
+
   it('400 si el resultado no es aprobado/rechazado y 404 si el pago no existe', async () => {
     const malo = await request(app.getHttpServer())
       .patch('/pagos/x/resolver-manual')
@@ -525,7 +562,8 @@ describe('Pagos sin confirmar: admin (e2e)', () => {
     expect(Object.keys(fila).sort()).toEqual(
       [
         'boldReferenceId', 'clienteUsername', 'createdAt', 'estado', 'id', 'metodo',
-        'monto', 'ofertaId', 'ordenId', 'solicitudId', 'trabajadorUsername',
+        'monto', 'montoBase', 'ofertaId', 'ordenId', 'solicitudId', 'tarifaServicio',
+        'trabajadorUsername',
       ].sort(),
     );
     expect(fila).toMatchObject({ estado: 'sin_confirmar', ofertaId: a.ofertaId });

@@ -53,6 +53,13 @@ export class PagosController {
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin')
+  @Get('admin/por-solicitud/:solicitudId')
+  porSolicitud(@Param('solicitudId') solicitudId: string) {
+    return this.pagosService.desgloseAdminPorSolicitud(solicitudId);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
   @Patch(':id/resolver-manual')
   resolverManual(
     @Param('id') id: string,

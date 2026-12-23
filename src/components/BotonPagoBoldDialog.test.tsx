@@ -65,6 +65,9 @@ const oferta: Oferta = {
   trabajosCompletados: 12,
   verificado: true,
   precio: 180000,
+  tarifaServicioPorcentaje: 0,
+  tarifaServicio: 0,
+  totalCliente: 180000,
   tiempoEstimadoDias: 3,
   fechaInicio: "2026-09-05",
   mensaje: "Puedo empezar pronto",
@@ -96,6 +99,41 @@ describe("BotonPagoBoldDialog", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("con tarifa > 0 muestra el desglose del backend y el total (precio + tarifa)", () => {
+    crearPagoBotonMock.mockResolvedValue(datosBoton);
+    render(
+      <BotonPagoBoldDialog
+        solicitud={solicitud}
+        oferta={{ ...oferta, tarifaServicioPorcentaje: 5, tarifaServicio: 9000, totalCliente: 189000 }}
+        open
+        onOpenChange={() => {}}
+        onPagoCompletado={() => {}}
+      />,
+    );
+    expect(screen.getByText("Precio del trabajador")).toBeInTheDocument();
+    expect(screen.getByText(/^\$\s?180\.000$/)).toBeInTheDocument();
+    expect(screen.getByText("Tarifa de servicio ObraRed (5%)")).toBeInTheDocument();
+    expect(screen.getByText(/^\$\s?9\.000$/)).toBeInTheDocument();
+    expect(screen.getByText("Total")).toBeInTheDocument();
+    expect(screen.getByText(/189\.000/)).toBeInTheDocument();
+  });
+
+  it("con tarifa = 0 muestra solo el total, sin desglose", () => {
+    crearPagoBotonMock.mockResolvedValue(datosBoton);
+    render(
+      <BotonPagoBoldDialog
+        solicitud={solicitud}
+        oferta={oferta}
+        open
+        onOpenChange={() => {}}
+        onPagoCompletado={() => {}}
+      />,
+    );
+    expect(screen.queryByText("Precio del trabajador")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Tarifa de servicio/)).not.toBeInTheDocument();
+    expect(screen.getByText("Total a pagar")).toBeInTheDocument();
   });
 
   it("al abrir pide los datos del botón y, al llegar, inyecta el script de Bold con los data-* correctos (sin cargarlo realmente)", async () => {

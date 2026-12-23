@@ -111,6 +111,7 @@ jobs:
           BOLD_BOTON_SECRET_KEY: ${{ secrets.BOLD_BOTON_SECRET_KEY }}
           FEATURE_BOTON_PAGOS: ${{ vars.FEATURE_BOTON_PAGOS }}
           MONITOREO_PAGOS_ACTIVO: ${{ vars.MONITOREO_PAGOS_ACTIVO }}
+          TARIFA_SERVICIO_PORCENTAJE: ${{ vars.TARIFA_SERVICIO_PORCENTAJE }}
         run: |
           mkdir -p ~/.ssh
           echo "$SSH_KEY" > ~/.ssh/deploy_key
@@ -132,6 +133,7 @@ jobs:
           NEW_BOTON_SECRET="$BOLD_BOTON_SECRET_KEY"
           NEW_FEATURE_BOTON="$FEATURE_BOTON_PAGOS"
           NEW_MONITOREO="$MONITOREO_PAGOS_ACTIVO"
+          NEW_TARIFA="$TARIFA_SERVICIO_PORCENTAJE"
           if [ -n "\$NEW_IDENTITY" ]; then
             grep -v '^BOLD_IDENTITY_KEY=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
             mv "\$ENV_FILE.tmp" "\$ENV_FILE"
@@ -161,6 +163,11 @@ jobs:
             grep -v '^MONITOREO_PAGOS_ACTIVO=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
             mv "\$ENV_FILE.tmp" "\$ENV_FILE"
             echo "MONITOREO_PAGOS_ACTIVO=\$NEW_MONITOREO" >> "\$ENV_FILE"
+          fi
+          if [ -n "\$NEW_TARIFA" ]; then
+            grep -v '^TARIFA_SERVICIO_PORCENTAJE=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
+            mv "\$ENV_FILE.tmp" "\$ENV_FILE"
+            echo "TARIFA_SERVICIO_PORCENTAJE=\$NEW_TARIFA" >> "\$ENV_FILE"
           fi
           EOF
           # El servidor solo baja las imágenes ya compiladas, nunca las arma.

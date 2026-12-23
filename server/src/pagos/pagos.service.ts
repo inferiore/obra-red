@@ -22,6 +22,7 @@ import { BOTON_PAGO_ADAPTER } from './boton-pago.adapter';
 import type { BotonPagoAdapterInterface } from './boton-pago.adapter';
 import { CrearIntentoDto } from './dto/crear-intento.dto';
 import { EjecutarPagoDto } from './dto/ejecutar-pago.dto';
+import { calcularTarifaServicio } from './tarifa-servicio.util';
 import { esCandidatoSinConfirmar } from './candidato-sin-confirmar.util';
 
 export interface PagoPorResolver {
@@ -29,6 +30,8 @@ export interface PagoPorResolver {
   metodo: Pago['metodo'];
   estado: PagoEstado;
   monto: number;
+  montoBase: number;
+  tarifaServicio: number;
   ordenId: string | null;
   boldReferenceId: string | null;
   ofertaId: string;
@@ -138,16 +141,23 @@ export class PagosService {
   ): Promise<{ pagoId: string }> {
     const { oferta } = await this.validarOfertaParaPago(dto.ofertaId, clienteUsername);
 
+    const { montoBase, tarifaServicio, total } = calcularTarifaServicio(
+      oferta.precio,
+      oferta.tarifaServicioPorcentaje ?? 0,
+    );
+
     const { boldPaymentIntentId } = await this.paymentProvider.crearIntento({
       ofertaId: oferta.id,
-      monto: oferta.precio,
+      monto: total,
       deviceFingerprint: dto.deviceFingerprint,
     });
 
     const pago = this.pagosRepo.create({
       solicitudId: oferta.solicitudId,
       ofertaId: oferta.id,
-      monto: oferta.precio,
+      monto: total,
+      montoBase,
+      tarifaServicio,
       estado: 'pendiente',
       boldPaymentIntentId,
     });
@@ -183,15 +193,21 @@ export class PagosService {
     // Bold) — es la única correlación de vuelta a nuestro Pago desde el
     // webhook, que llega como `data.metadata.reference`.
     const ordenId = randomBytes(16).toString('hex');
+    const { montoBase, tarifaServicio, total } = calcularTarifaServicio(
+      oferta.precio,
+      oferta.tarifaServicioPorcentaje ?? 0,
+    );
     const { apiKey, integritySignature } = this.botonPagoAdapter.prepararDatosBoton({
       ordenId,
-      monto: oferta.precio,
+      monto: total,
     });
 
     const pago = this.pagosRepo.create({
       solicitudId: oferta.solicitudId,
       ofertaId: oferta.id,
-      monto: oferta.precio,
+      monto: total,
+      montoBase,
+      tarifaServicio,
       estado: 'pendiente',
       metodo: 'boton',
       ordenId,
@@ -202,7 +218,7 @@ export class PagosService {
       pagoId: guardado.id,
       apiKey,
       orderId: ordenId,
-      amount: oferta.precio,
+      amount: total,
       currency: 'COP',
       integritySignature,
       description: `Oferta ${oferta.id}`,
@@ -268,6 +284,27 @@ export class PagosService {
       where: { solicitudId },
       order: { createdAt: 'DESC' },
     });
+  }
+
+  // Desglose del pago de una solicitud para la vista admin de disputas.
+  async desgloseAdminPorSolicitud(solicitudId: string): Promise<{
+    id: string;
+    estado: PagoEstado;
+    metodo: Pago['metodo'];
+    monto: number;
+    montoBase: number;
+    tarifaServicio: number;
+  } | null> {
+    const pago = await this.findBySolicitud(solicitudId);
+    if (!pago) return null;
+    return {
+      id: pago.id,
+      estado: pago.estado,
+      metodo: pago.metodo,
+      monto: pago.monto,
+      montoBase: pago.montoBase,
+      tarifaServicio: pago.tarifaServicio,
+    };
   }
 
   async reembolsar(pagoId: string, motivo: string): Promise<Pago> {
@@ -608,6 +645,8 @@ export class PagosService {
       metodo: p.metodo,
       estado: p.estado,
       monto: p.monto,
+      montoBase: p.montoBase,
+      tarifaServicio: p.tarifaServicio,
       ordenId: p.ordenId ?? null,
       boldReferenceId: p.boldReferenceId ?? null,
       ofertaId: p.ofertaId,

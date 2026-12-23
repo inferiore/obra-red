@@ -1,6 +1,6 @@
 # Spec: Tarifa de servicio ObraRed cobrada al cliente (recargo sobre el precio de la oferta)
 
-**Status:** approved
+**Status:** implemented
 **Date:** 2026-12-22
 **Area:** both
 

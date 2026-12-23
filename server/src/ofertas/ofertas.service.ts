@@ -4,6 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Not, Repository } from 'typeorm';
 import { Oferta } from './oferta.entity';
@@ -12,6 +13,10 @@ import { User } from '../users/user.entity';
 import { UsersService } from '../users/users.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { CreateOfertaDto } from './dto/create-oferta.dto';
+import {
+  calcularTarifaServicio,
+  leerPorcentajeTarifa,
+} from '../pagos/tarifa-servicio.util';
 import { generarCodigoVerificacion } from '../solicitudes/verificacion-codigo.util';
 
 export interface OfertaEnriquecida {
@@ -24,6 +29,9 @@ export interface OfertaEnriquecida {
   trabajosCompletados: number;
   verificado: boolean;
   precio: number;
+  tarifaServicioPorcentaje: number;
+  tarifaServicio: number;
+  totalCliente: number;
   tiempoEstimadoDias: number | null;
   fechaInicio: string | null;
   mensaje: string;
@@ -54,6 +62,7 @@ export class OfertasService {
     private readonly usersService: UsersService,
     private readonly dataSource: DataSource,
     private readonly notificacionesService: NotificacionesService,
+    private readonly configService: ConfigService,
   ) {}
 
   private async notificar(
@@ -119,6 +128,10 @@ export class OfertasService {
 
   private enriquecer(o: Oferta, trabajadores: Map<string, User>): OfertaEnriquecida {
     const trabajador = trabajadores.get(o.trabajadorUsername);
+    const { tarifaServicio, total } = calcularTarifaServicio(
+      o.precio,
+      o.tarifaServicioPorcentaje ?? 0,
+    );
     return {
       id: o.id,
       solicitudId: o.solicitudId,
@@ -129,6 +142,9 @@ export class OfertasService {
       trabajosCompletados: trabajador?.trabajosCompletados ?? 0,
       verificado: trabajador?.verificado ?? false,
       precio: o.precio,
+      tarifaServicioPorcentaje: o.tarifaServicioPorcentaje ?? 0,
+      tarifaServicio,
+      totalCliente: total,
       tiempoEstimadoDias: o.tiempoEstimadoDias ?? null,
       fechaInicio: o.fechaInicio ?? null,
       mensaje: o.mensaje,
@@ -152,7 +168,15 @@ export class OfertasService {
     if (pendientes.some((o) => !estaExpirada(o.createdAt))) {
       throw new ConflictException('Ya tienes una oferta pendiente en esta solicitud');
     }
-    const oferta = this.ofertasRepo.create({ ...dto, trabajadorUsername });
+    const tarifaServicioPorcentaje = leerPorcentajeTarifa(
+      this.configService,
+      this.logger,
+    );
+    const oferta = this.ofertasRepo.create({
+      ...dto,
+      trabajadorUsername,
+      tarifaServicioPorcentaje,
+    });
     const guardada = await this.ofertasRepo.save(oferta);
 
     await this.notificar(

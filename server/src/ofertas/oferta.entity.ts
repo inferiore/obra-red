@@ -28,6 +28,11 @@ export class Oferta {
   @Column({ type: 'int' })
   precio: number;
 
+  // Porcentaje de tarifa de servicio vigente al crear la oferta (snapshot).
+  // 0 en ofertas anteriores al lanzamiento de la tarifa.
+  @Column({ type: 'real', default: 0 })
+  tarifaServicioPorcentaje: number;
+
   @Column({ type: 'int', nullable: true })
   tiempoEstimadoDias?: number;
 

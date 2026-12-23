@@ -35,7 +35,13 @@ export class Pago {
   ofertaId: string;
 
   @Column({ type: 'int' })
-  monto: number;
+  monto: number; // total cobrado al cliente (montoBase + tarifaServicio)
+
+  @Column({ type: 'int', default: 0 })
+  montoBase: number;
+
+  @Column({ type: 'int', default: 0 })
+  tarifaServicio: number;
 
   @Column({ type: 'varchar', default: 'pendiente' })
   estado: PagoEstado;

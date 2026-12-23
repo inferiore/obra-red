@@ -16,6 +16,7 @@ import { EvidenciasReadOnly } from "@/components/EvidenciasReadOnly";
 import { ChatSolicitudDialog } from "@/components/ChatSolicitudDialog";
 import { useSolicitudesStore } from "@/store/solicitudesStore";
 import { useOfertasStore } from "@/store/ofertasStore";
+import { usePagosStore, type PagoDeSolicitudAdmin } from "@/store/pagosStore";
 import { useMensajesStore, type Mensaje } from "@/store/mensajesStore";
 import { useToast } from "@/hooks/use-toast";
 import { ApiError } from "@/lib/apiClient";
@@ -82,6 +83,9 @@ const AdminSolicitudDetail = () => {
   const mensajes = useMensajesStore((s) => (id ? s.bySolicitud[id] ?? EMPTY_MENSAJES : EMPTY_MENSAJES));
   const fetchMensajes = useMensajesStore((s) => s.fetchBySolicitud);
 
+  const fetchPagoAdmin = usePagosStore((s) => s.fetchPagoDeSolicitudAdmin);
+  const [pago, setPago] = useState<PagoDeSolicitudAdmin | null>(null);
+  const [pagoCargado, setPagoCargado] = useState(false);
   const [cargando, setCargando] = useState(true);
   const [noEncontrada, setNoEncontrada] = useState(false);
   const [resolviendo, setResolviendo] = useState(false);
@@ -95,6 +99,15 @@ const AdminSolicitudDetail = () => {
       .catch(() => setNoEncontrada(true))
       .finally(() => setCargando(false));
   }, [id, fetchOne, fetchOfertas, fetchMensajes]);
+
+  useEffect(() => {
+    if (!id) return;
+    setPagoCargado(false);
+    fetchPagoAdmin(id)
+      .then((p) => setPago(p ?? null))
+      .catch(() => setPago(null))
+      .finally(() => setPagoCargado(true));
+  }, [id, fetchPagoAdmin]);
 
   const handleResolver = async (
     resolucion: "reanudar" | "trabajador" | "cliente" | "mitad"
@@ -197,6 +210,30 @@ const AdminSolicitudDetail = () => {
                     </p>
                   </div>
                 </div>
+
+                {pagoCargado && (
+                  <div className="rounded-lg border p-4 space-y-1 text-sm" data-testid="pago-desglose">
+                    <p className="text-sm font-semibold">Pago</p>
+                    {pago ? (
+                      <>
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground">Precio base</span>
+                          <span>{formatCOP(pago.montoBase)}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground">Tarifa de servicio</span>
+                          <span>{formatCOP(pago.tarifaServicio)}</span>
+                        </div>
+                        <div className="flex justify-between font-semibold">
+                          <span>Total</span>
+                          <span>{formatCOP(pago.monto)}</span>
+                        </div>
+                      </>
+                    ) : (
+                      <p className="text-muted-foreground">Sin pago registrado</p>
+                    )}
+                  </div>
+                )}
 
                 {solicitud.estado === "disputa" && (
                   <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-4 space-y-3">

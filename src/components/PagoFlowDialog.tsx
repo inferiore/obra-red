@@ -43,6 +43,9 @@ const formatCOP = (n: number) =>
     maximumFractionDigits: 0,
   }).format(n);
 
+const formatPorcentaje = (n: number) =>
+  new Intl.NumberFormat("es-CO", { maximumFractionDigits: 2 }).format(n);
+
 const tipoLabel = (tipo: string) =>
   TIPOS_TRABAJO.find((t) => t.value === tipo)?.label ?? tipo;
 
@@ -111,11 +114,9 @@ export const PagoFlowDialog = ({
 
   if (!solicitud || !oferta) return null;
 
-  // Sin comisión de plataforma en este flujo por ahora (decisión del
-  // negocio, pendiente de resolver en otro momento, posiblemente
-  // descontándola del pago al trabajador) — el cliente ve y paga
-  // exactamente oferta.precio, igual a lo que el backend cobra contra Bold.
-  const total = oferta.precio;
+  // Montos calculados por el backend; el cliente paga totalCliente (precio + tarifa).
+  const total = oferta.totalCliente ?? oferta.precio;
+  const tieneTarifa = (oferta.tarifaServicio ?? 0) > 0;
 
   // Solo tarjeta está soportado en esta primera versión (PSE/Nequi quedan
   // visibles como "próximamente" pero no habilitan el botón de pago, ya
@@ -198,8 +199,23 @@ export const PagoFlowDialog = ({
 
                   <Separator className="my-3" />
 
+                  {tieneTarifa && (
+                    <div className="space-y-1 mb-3 text-sm">
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Precio del trabajador</span>
+                        <span>{formatCOP(oferta.precio)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">
+                          Tarifa de servicio ObraRed ({formatPorcentaje(oferta.tarifaServicioPorcentaje)}%)
+                        </span>
+                        <span>{formatCOP(oferta.tarifaServicio)}</span>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex items-end justify-between">
-                    <span className="text-sm text-muted-foreground">Total a pagar</span>
+                    <span className="text-sm text-muted-foreground">{tieneTarifa ? "Total" : "Total a pagar"}</span>
                     <span className="text-2xl sm:text-3xl font-bold text-primary">
                       {formatCOP(total)}
                     </span>

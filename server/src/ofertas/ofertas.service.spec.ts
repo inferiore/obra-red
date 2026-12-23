@@ -1,6 +1,7 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import { OfertasService } from './ofertas.service';
 import { Oferta } from './oferta.entity';
@@ -23,6 +24,7 @@ describe('OfertasService', () => {
   let dataSource: { transaction: jest.Mock };
   let notificacionesService: { crear: jest.Mock };
   let usersService: { findByUsernames: jest.Mock };
+  let configService: { get: jest.Mock };
 
   const dto: CreateOfertaDto = {
     solicitudId: 'solicitud-1',
@@ -47,6 +49,7 @@ describe('OfertasService', () => {
     dataSource = { transaction: jest.fn() };
     notificacionesService = { crear: jest.fn().mockResolvedValue(undefined) };
     usersService = { findByUsernames: jest.fn().mockResolvedValue(new Map()) };
+    configService = { get: jest.fn().mockReturnValue('1') };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -56,6 +59,7 @@ describe('OfertasService', () => {
         { provide: UsersService, useValue: usersService },
         { provide: DataSource, useValue: dataSource },
         { provide: NotificacionesService, useValue: notificacionesService },
+        { provide: ConfigService, useValue: configService },
       ],
     }).compile();
 
@@ -153,6 +157,30 @@ describe('OfertasService', () => {
         trabajadorUsername,
       });
       expect(ofertasRepo.save).toHaveBeenCalled();
+    });
+
+    it('guarda el snapshot del porcentaje de tarifa vigente al crear', async () => {
+      solicitudesRepo.findOne.mockResolvedValue({ id: 'solicitud-1', estado: 'publicado' });
+      ofertasRepo.find.mockResolvedValue([]);
+      configService.get.mockReturnValue('1.5');
+
+      await service.crear(dto, trabajadorUsername);
+
+      expect(ofertasRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ tarifaServicioPorcentaje: 1.5 }),
+      );
+    });
+
+    it('usa 1 si TARIFA_SERVICIO_PORCENTAJE falta', async () => {
+      solicitudesRepo.findOne.mockResolvedValue({ id: 'solicitud-1', estado: 'publicado' });
+      ofertasRepo.find.mockResolvedValue([]);
+      configService.get.mockReturnValue(undefined);
+
+      await service.crear(dto, trabajadorUsername);
+
+      expect(ofertasRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ tarifaServicioPorcentaje: 1 }),
+      );
     });
 
     it('notifica al cliente que recibió una nueva oferta', async () => {
@@ -411,6 +439,28 @@ describe('OfertasService', () => {
 
       expect(resultado).toHaveLength(1);
       expect(resultado[0]).not.toHaveProperty('expirada');
+    });
+
+    it('enriquece con tarifaServicioPorcentaje, tarifaServicio y totalCliente del snapshot', async () => {
+      ofertasRepo.find.mockResolvedValue([
+        {
+          id: 'o1', solicitudId: 'solicitud-1', trabajadorUsername: 't', precio: 150050,
+          tarifaServicioPorcentaje: 1, mensaje: 'm', estado: 'pendiente', createdAt: diasAtras(1),
+        },
+        {
+          id: 'o2', solicitudId: 'solicitud-1', trabajadorUsername: 't', precio: 150000,
+          tarifaServicioPorcentaje: 0, mensaje: 'm', estado: 'pendiente', createdAt: diasAtras(1),
+        },
+      ]);
+
+      const resultado = await service.findBySolicitud('solicitud-1');
+
+      expect(resultado[0]).toMatchObject({
+        precio: 150050, tarifaServicioPorcentaje: 1, tarifaServicio: 1501, totalCliente: 151551,
+      });
+      expect(resultado[1]).toMatchObject({
+        precio: 150000, tarifaServicioPorcentaje: 0, tarifaServicio: 0, totalCliente: 150000,
+      });
     });
   });
 

@@ -23,7 +23,9 @@ export interface PagoPorResolver {
   id: string;
   metodo: "api_pagos_en_linea" | "boton";
   estado: PagoEstado;
-  monto: number;
+  monto: number; // total cobrado (montoBase + tarifaServicio)
+  montoBase: number;
+  tarifaServicio: number;
   ordenId: string | null;
   boldReferenceId: string | null;
   ofertaId: string;
@@ -31,6 +33,16 @@ export interface PagoPorResolver {
   clienteUsername: string;
   trabajadorUsername: string;
   createdAt: string;
+}
+
+// Respuesta de GET /pagos/admin/por-solicitud/:solicitudId (solo admin).
+export interface PagoDeSolicitudAdmin {
+  id: string;
+  estado: PagoEstado;
+  metodo: "api_pagos_en_linea" | "boton";
+  monto: number;
+  montoBase: number;
+  tarifaServicio: number;
 }
 
 export interface TarjetaDatos {
@@ -63,6 +75,7 @@ interface PagosState {
   consultarEstado: (pagoId: string) => Promise<PagoEstado>;
   crearPagoBoton: (ofertaId: string) => Promise<DatosBotonPago>;
   fetchPorResolver: () => Promise<PagoPorResolver[]>;
+  fetchPagoDeSolicitudAdmin: (solicitudId: string) => Promise<PagoDeSolicitudAdmin | null>;
   resolverManual: (
     pagoId: string,
     resultado: ResultadoManual
@@ -111,6 +124,11 @@ export const usePagosStore = create<PagosState>()(() => ({
 
   fetchPorResolver: () =>
     apiFetch<PagoPorResolver[]>("/pagos/admin/por-resolver", { token: authToken() }),
+
+  fetchPagoDeSolicitudAdmin: (solicitudId) =>
+    apiFetch<PagoDeSolicitudAdmin | null>(`/pagos/admin/por-solicitud/${solicitudId}`, {
+      token: authToken(),
+    }),
 
   resolverManual: (pagoId, resultado) =>
     apiFetch<{ id: string; estado: PagoEstado }>(`/pagos/${pagoId}/resolver-manual`, {
