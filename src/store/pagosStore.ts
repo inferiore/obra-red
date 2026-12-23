@@ -22,6 +22,19 @@ export interface TarjetaDatos {
   titular: string;
 }
 
+// Respuesta de POST /pagos/boton: datos para renderizar el botón embebido de
+// Bold. `apiKey` e `integritySignature` son seguros de exponer al frontend
+// (la llave secreta de Botón de pagos nunca sale del backend).
+export interface DatosBotonPago {
+  pagoId: string;
+  apiKey: string;
+  orderId: string;
+  amount: number;
+  currency: string;
+  integritySignature: string;
+  description: string;
+}
+
 interface PagosState {
   crearIntento: (ofertaId: string, deviceFingerprint: DeviceFingerprint) => Promise<string>;
   ejecutar: (
@@ -30,6 +43,7 @@ interface PagosState {
     deviceFingerprint: DeviceFingerprint
   ) => Promise<void>;
   consultarEstado: (pagoId: string) => Promise<PagoEstado>;
+  crearPagoBoton: (ofertaId: string) => Promise<DatosBotonPago>;
 }
 
 const authToken = () => useAuthStore.getState().token;
@@ -64,4 +78,11 @@ export const usePagosStore = create<PagosState>()(() => ({
     });
     return estado;
   },
+
+  crearPagoBoton: (ofertaId) =>
+    apiFetch<DatosBotonPago>("/pagos/boton", {
+      method: "POST",
+      body: { ofertaId },
+      token: authToken(),
+    }),
 }));

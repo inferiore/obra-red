@@ -388,10 +388,20 @@ export class SolicitudesService {
     }
 
     if (resolucion === 'cliente') {
-      await this.pagosService.reembolsar(
-        pago.id,
-        'Disputa resuelta a favor del cliente',
-      );
+      if (pago.metodo === 'boton') {
+        // Botón de pagos liquida directo a la cuenta de ObraRed — no hay
+        // reembolso documentado contra Bold para este producto. El dinero
+        // se devuelve a mano desde el panel de Bold.
+        await this.pagosService.marcarEstado(
+          pago.id,
+          'pendiente_reconciliacion_manual',
+        );
+      } else {
+        await this.pagosService.reembolsar(
+          pago.id,
+          'Disputa resuelta a favor del cliente',
+        );
+      }
     } else if (resolucion === 'mitad') {
       await this.pagosService.marcarEstado(
         pago.id,

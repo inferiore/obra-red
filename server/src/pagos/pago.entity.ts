@@ -17,6 +17,11 @@ export type PagoEstado =
   | 'reembolsado'
   | 'pendiente_reconciliacion_manual';
 
+// Producto de Bold con el que se originó el pago — determina con qué llave
+// se verifica su webhook (ver verificar-firma-hmac.util.ts) y qué pasa en
+// una disputa (resolverPagoDeDisputa en solicitudes.service.ts).
+export type PagoMetodo = 'api_pagos_en_linea' | 'boton';
+
 @Entity('pagos')
 export class Pago {
   @PrimaryGeneratedColumn('uuid')
@@ -34,11 +39,22 @@ export class Pago {
   @Column({ type: 'varchar', default: 'pendiente' })
   estado: PagoEstado;
 
+  @Column({ type: 'varchar', default: 'api_pagos_en_linea' })
+  metodo: PagoMetodo;
+
   @Column({ type: 'varchar', nullable: true })
   boldPaymentIntentId?: string;
 
   @Column({ type: 'varchar', nullable: true })
   boldReferenceId?: string;
+
+  // Solo poblada para metodo: 'boton' — identificador aleatorio que nosotros
+  // fijamos al crear el Pago (no se deriva del uuid `id`, ver
+  // boton-pago.adapter.ts) y que llega de vuelta en el webhook como
+  // `data.metadata.reference`, ya que el `payment_id` real de Bold no se
+  // conoce de antemano para este producto.
+  @Column({ type: 'varchar', nullable: true })
+  ordenId?: string;
 
   @CreateDateColumn()
   createdAt: Date;

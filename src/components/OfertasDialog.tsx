@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { ConfirmacionAcuerdoDialog } from "@/components/ConfirmacionAcuerdoDialog";
 import { PagoFlowDialog } from "@/components/PagoFlowDialog";
+import { BotonPagoBoldDialog } from "@/components/BotonPagoBoldDialog";
+import { BOTON_PAGOS_ACTIVO } from "@/lib/featureFlags";
 import { Star, Calendar, CheckCircle2, Sparkles, ShieldCheck, Briefcase, User } from "lucide-react";
 import {
   Dialog,
@@ -182,10 +184,17 @@ export const OfertasDialog = ({ solicitud, open, onOpenChange, onAceptar }: Prop
     // ya que el cambio de estado ocurrió por fuera de este cliente) y
     // avisamos al resto de la UI.
     await fetchBySolicitud(solicitudId);
-    toast({
-      title: "Pago asegurado en escrow",
-      description: `Aceptaste a ${oferta.nombre} por ${formatCOP(oferta.precio)}. El trabajo está en ejecución.`,
-    });
+    toast(
+      BOTON_PAGOS_ACTIVO
+        ? {
+            title: "Pago confirmado",
+            description: `Aceptaste a ${oferta.nombre} por ${formatCOP(oferta.precio)}. ObraRed retiene la aceptación del trabajo hasta que lo apruebes.`,
+          }
+        : {
+            title: "Pago asegurado en escrow",
+            description: `Aceptaste a ${oferta.nombre} por ${formatCOP(oferta.precio)}. El trabajo está en ejecución.`,
+          }
+    );
     onAceptar?.(solicitudId, oferta);
   };
 
@@ -248,15 +257,27 @@ export const OfertasDialog = ({ solicitud, open, onOpenChange, onAceptar }: Prop
         onOpenChange={(v) => !v && setOfertaPendiente(null)}
         onConfirmar={handleConfirmar}
       />
-      <PagoFlowDialog
-        solicitud={solicitud}
-        oferta={ofertaPago}
-        open={!!ofertaPago}
-        onOpenChange={(v) => !v && setOfertaPago(null)}
-        onPagoCompletado={handlePagoCompletado}
-        onIrAlSeguimiento={handleCerrarPago}
-        onVerCarnet={() => setVerCarnet(true)}
-      />
+      {BOTON_PAGOS_ACTIVO ? (
+        <BotonPagoBoldDialog
+          solicitud={solicitud}
+          oferta={ofertaPago}
+          open={!!ofertaPago}
+          onOpenChange={(v) => !v && setOfertaPago(null)}
+          onPagoCompletado={handlePagoCompletado}
+          onIrAlSeguimiento={handleCerrarPago}
+          onVerCarnet={() => setVerCarnet(true)}
+        />
+      ) : (
+        <PagoFlowDialog
+          solicitud={solicitud}
+          oferta={ofertaPago}
+          open={!!ofertaPago}
+          onOpenChange={(v) => !v && setOfertaPago(null)}
+          onPagoCompletado={handlePagoCompletado}
+          onIrAlSeguimiento={handleCerrarPago}
+          onVerCarnet={() => setVerCarnet(true)}
+        />
+      )}
       <TrabajadorPerfilDialog
         username={perfilUsername}
         open={!!perfilUsername}

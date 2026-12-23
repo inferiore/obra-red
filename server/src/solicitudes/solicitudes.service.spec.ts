@@ -765,6 +765,23 @@ describe('SolicitudesService', () => {
         expect(pagosService.marcarEstado).not.toHaveBeenCalled();
       });
 
+      it('cliente con un pago por Botón de pagos (metodo: boton) va a reconciliación manual, no a reembolsar', async () => {
+        pagosService.findBySolicitud.mockResolvedValue({
+          id: 'pago-1',
+          solicitudId: id,
+          metodo: 'boton',
+          ordenId: 'orden-1',
+        });
+
+        await service.resolverDisputa(id, 'cliente');
+
+        expect(pagosService.marcarEstado).toHaveBeenCalledWith(
+          'pago-1',
+          'pendiente_reconciliacion_manual',
+        );
+        expect(pagosService.reembolsar).not.toHaveBeenCalled();
+      });
+
       it('trabajador marca el pago como liberado sin llamar a reembolsar', async () => {
         await service.resolverDisputa(id, 'trabajador');
 

@@ -56,6 +56,35 @@ vi.mock("@/components/PagoFlowDialog", () => ({
     ) : null,
 }));
 
+vi.mock("@/components/BotonPagoBoldDialog", () => ({
+  BotonPagoBoldDialog: ({
+    open,
+    oferta,
+    onPagoCompletado,
+  }: {
+    open: boolean;
+    oferta: { id: string } | null;
+    onPagoCompletado: (solicitudId: string, oferta: unknown) => void;
+  }) =>
+    open && oferta ? (
+      <button data-testid="boton-pago-bold-completado" onClick={() => onPagoCompletado("sol-1", oferta)}>
+        pago bold completado
+      </button>
+    ) : null,
+}));
+
+// BOTON_PAGOS_ACTIVO es una constante de módulo (lee import.meta.env en
+// evaluación), así que para probar ambas ramas del flag en el mismo archivo
+// la mockeamos con un getter sobre una variable mutable — igual al patrón de
+// `ofertasState` arriba: el getter se evalúa en cada lectura, no al definir
+// el mock, así que cambiarla en un test individual sí se refleja.
+let botonPagosActivo = false;
+vi.mock("@/lib/featureFlags", () => ({
+  get BOTON_PAGOS_ACTIVO() {
+    return botonPagosActivo;
+  },
+}));
+
 vi.mock("@/components/TrabajadorPerfilDialog", () => ({
   TrabajadorPerfilDialog: () => null,
 }));
@@ -103,6 +132,7 @@ describe("OfertasDialog", () => {
     fetchBySolicitudMock.mockReset();
     fetchBySolicitudMock.mockResolvedValue(undefined);
     toastMock.mockReset();
+    botonPagosActivo = false;
     ofertasState = {
       bySolicitud: { "sol-1": [oferta] },
       fetchBySolicitud: fetchBySolicitudMock,
@@ -130,6 +160,43 @@ describe("OfertasDialog", () => {
     // antes de llegar a estas aserciones.
     expect(fetchBySolicitudMock).toHaveBeenCalledWith("sol-1");
     expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Pago asegurado en escrow" }),
+    );
+    expect(onAceptar).toHaveBeenCalledWith("sol-1", oferta);
+  });
+
+  it("con BOTON_PAGOS_ACTIVO en true, renderiza BotonPagoBoldDialog en vez de PagoFlowDialog", async () => {
+    botonPagosActivo = true;
+
+    render(<OfertasDialog solicitud={solicitud} open onOpenChange={() => {}} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Aceptar oferta/i }));
+    fireEvent.click(screen.getByTestId("confirmar-acuerdo"));
+
+    expect(screen.getByTestId("boton-pago-bold-completado")).toBeTruthy();
+    expect(screen.queryByTestId("pago-completado")).toBeNull();
+  });
+
+  it("con BOTON_PAGOS_ACTIVO en true, el toast de pago completado usa el copy honesto (sin 'escrow')", async () => {
+    botonPagosActivo = true;
+    const onAceptar = vi.fn();
+
+    render(
+      <OfertasDialog solicitud={solicitud} open onOpenChange={() => {}} onAceptar={onAceptar} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Aceptar oferta/i }));
+    fireEvent.click(screen.getByTestId("confirmar-acuerdo"));
+    fireEvent.click(screen.getByTestId("boton-pago-bold-completado"));
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(fetchBySolicitudMock).toHaveBeenCalledWith("sol-1");
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Pago confirmado" }),
+    );
+    expect(toastMock).not.toHaveBeenCalledWith(
       expect.objectContaining({ title: "Pago asegurado en escrow" }),
     );
     expect(onAceptar).toHaveBeenCalledWith("sol-1", oferta);

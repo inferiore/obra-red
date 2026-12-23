@@ -4,6 +4,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { PagosService } from './pagos.service';
@@ -13,6 +14,7 @@ import { Solicitud } from '../solicitudes/solicitud.entity';
 import { OfertasService } from '../ofertas/ofertas.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { PAYMENT_PROVIDER } from './payment-provider.interface';
+import { BOTON_PAGO_ADAPTER } from './boton-pago.adapter';
 
 describe('PagosService', () => {
   let service: PagosService;
@@ -30,8 +32,13 @@ describe('PagosService', () => {
     reembolsar: jest.Mock;
     verificarFirmaWebhook: jest.Mock;
   };
+  let botonPagoAdapter: {
+    prepararDatosBoton: jest.Mock;
+    verificarFirmaWebhook: jest.Mock;
+  };
   let ofertasService: { aceptar: jest.Mock };
   let notificacionesService: { crear: jest.Mock };
+  let configService: { get: jest.Mock };
 
   const diasAtras = (dias: number) => {
     const fecha = new Date();
@@ -54,8 +61,15 @@ describe('PagosService', () => {
       reembolsar: jest.fn().mockResolvedValue({ refundId: 'rf_1' }),
       verificarFirmaWebhook: jest.fn().mockReturnValue(true),
     };
+    botonPagoAdapter = {
+      prepararDatosBoton: jest
+        .fn()
+        .mockReturnValue({ apiKey: 'api-key-boton', integritySignature: 'firma-integridad' }),
+      verificarFirmaWebhook: jest.fn().mockReturnValue(false),
+    };
     ofertasService = { aceptar: jest.fn().mockResolvedValue(undefined) };
     notificacionesService = { crear: jest.fn().mockResolvedValue(undefined) };
+    configService = { get: jest.fn().mockReturnValue('true') };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -64,8 +78,10 @@ describe('PagosService', () => {
         { provide: getRepositoryToken(Oferta), useValue: ofertasRepo },
         { provide: getRepositoryToken(Solicitud), useValue: solicitudesRepo },
         { provide: PAYMENT_PROVIDER, useValue: paymentProvider },
+        { provide: BOTON_PAGO_ADAPTER, useValue: botonPagoAdapter },
         { provide: OfertasService, useValue: ofertasService },
         { provide: NotificacionesService, useValue: notificacionesService },
+        { provide: ConfigService, useValue: configService },
       ],
     }).compile();
 
@@ -156,6 +172,95 @@ describe('PagosService', () => {
         }),
       );
       expect(resultado).toEqual({ pagoId: 'pago-1' });
+    });
+  });
+
+  describe('crearPagoBoton', () => {
+    beforeEach(() => {
+      ofertasRepo.findOne.mockResolvedValue({
+        id: 'oferta-1',
+        estado: 'pendiente',
+        createdAt: diasAtras(1),
+        solicitudId: 'solicitud-1',
+        precio: 230000,
+      });
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+      });
+    });
+
+    it('lanza ConflictException y no crea el Pago si FEATURE_BOTON_PAGOS está apagado', async () => {
+      configService.get.mockReturnValue('false');
+
+      await expect(
+        service.crearPagoBoton('oferta-1', 'cliente1'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(ofertasRepo.findOne).not.toHaveBeenCalled();
+      expect(pagosRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('lanza ConflictException si FEATURE_BOTON_PAGOS no está configurado en absoluto', async () => {
+      configService.get.mockReturnValue(undefined);
+
+      await expect(
+        service.crearPagoBoton('oferta-1', 'cliente1'),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('lanza NotFoundException si la oferta no existe, aunque el flag esté activo', async () => {
+      ofertasRepo.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.crearPagoBoton('oferta-1', 'cliente1'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('lanza ForbiddenException si el cliente no es dueño de la solicitud', async () => {
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'otro-cliente',
+      });
+
+      await expect(
+        service.crearPagoBoton('oferta-1', 'cliente1'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(botonPagoAdapter.prepararDatosBoton).not.toHaveBeenCalled();
+    });
+
+    it('con el flag activo, pide los datos del botón con el monto de la oferta y crea el Pago con metodo boton y un ordenId', async () => {
+      const resultado = await service.crearPagoBoton('oferta-1', 'cliente1');
+
+      expect(botonPagoAdapter.prepararDatosBoton).toHaveBeenCalledWith(
+        expect.objectContaining({ monto: 230000, ordenId: expect.any(String) }),
+      );
+      expect(pagosRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          solicitudId: 'solicitud-1',
+          ofertaId: 'oferta-1',
+          monto: 230000,
+          estado: 'pendiente',
+          metodo: 'boton',
+          ordenId: expect.any(String),
+        }),
+      );
+      expect(resultado).toEqual({
+        pagoId: 'pago-1',
+        apiKey: 'api-key-boton',
+        orderId: expect.any(String),
+        amount: 230000,
+        currency: 'COP',
+        integritySignature: 'firma-integridad',
+        description: expect.any(String),
+      });
+      expect(paymentProvider.crearIntento).not.toHaveBeenCalled();
+    });
+
+    it('el orderId respondido coincide con el ordenId guardado en el Pago', async () => {
+      const resultado = await service.crearPagoBoton('oferta-1', 'cliente1');
+
+      const pagoGuardado = pagosRepo.save.mock.calls[0][0];
+      expect(resultado.orderId).toBe(pagoGuardado.ordenId);
     });
   });
 
@@ -312,13 +417,95 @@ describe('PagosService', () => {
   describe('procesarWebhook', () => {
     const rawBody = Buffer.from('{}');
 
-    it('lanza UnauthorizedException si la firma es inválida', async () => {
+    it('lanza UnauthorizedException si la firma no valida contra ninguna de las dos llaves', async () => {
       paymentProvider.verificarFirmaWebhook.mockReturnValue(false);
+      botonPagoAdapter.verificarFirmaWebhook.mockReturnValue(false);
 
       await expect(
         service.procesarWebhook(rawBody, 'firma-mala', { type: 'SALE_APPROVED' }),
       ).rejects.toBeInstanceOf(UnauthorizedException);
       expect(pagosRepo.findOne).not.toHaveBeenCalled();
+    });
+
+    it('acepta el webhook si la firma valida con la llave de Botón de pagos, aunque la de API Pagos en Línea no valide', async () => {
+      const pago = {
+        id: 'pago-1',
+        ofertaId: 'oferta-1',
+        solicitudId: 'solicitud-1',
+        estado: 'pendiente',
+        metodo: 'boton',
+        ordenId: 'orden-1',
+        boldReferenceId: 'ref-1',
+      };
+      paymentProvider.verificarFirmaWebhook.mockReturnValue(false);
+      botonPagoAdapter.verificarFirmaWebhook.mockReturnValue(true);
+      pagosRepo.findOne.mockResolvedValue(pago);
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+      });
+
+      await service.procesarWebhook(rawBody, 'firma-boton-valida', {
+        type: 'SALE_APPROVED',
+        data: { payment_id: 'ref-1' },
+      });
+
+      expect(ofertasService.aceptar).toHaveBeenCalledWith('oferta-1');
+      expect(pagosRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ estado: 'retenido' }),
+      );
+    });
+
+    it('localiza el Pago por ordenId (metadata.reference) cuando no se encuentra por boldReferenceId, y guarda el payment_id real para trazabilidad', async () => {
+      const pago = {
+        id: 'pago-1',
+        ofertaId: 'oferta-1',
+        solicitudId: 'solicitud-1',
+        estado: 'pendiente',
+        metodo: 'boton',
+        ordenId: 'orden-abc',
+        boldReferenceId: undefined,
+      };
+      botonPagoAdapter.verificarFirmaWebhook.mockReturnValue(true);
+      pagosRepo.findOne
+        .mockResolvedValueOnce(null) // primer intento: buscar por boldReferenceId = payment_id
+        .mockResolvedValueOnce(pago); // segundo intento: buscar por ordenId
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+      });
+
+      await service.procesarWebhook(rawBody, 'firma-boton-valida', {
+        type: 'SALE_APPROVED',
+        data: { payment_id: 'payment-id-real-de-bold', metadata: { reference: 'orden-abc' } },
+      });
+
+      expect(pagosRepo.findOne).toHaveBeenNthCalledWith(1, {
+        where: { boldReferenceId: 'payment-id-real-de-bold' },
+      });
+      expect(pagosRepo.findOne).toHaveBeenNthCalledWith(2, {
+        where: { ordenId: 'orden-abc' },
+      });
+      expect(ofertasService.aceptar).toHaveBeenCalledWith('oferta-1');
+      expect(pagosRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          boldReferenceId: 'payment-id-real-de-bold',
+          estado: 'retenido',
+        }),
+      );
+    });
+
+    it('ignora silenciosamente un evento sin payment_id ni metadata.reference', async () => {
+      botonPagoAdapter.verificarFirmaWebhook.mockReturnValue(true);
+
+      await expect(
+        service.procesarWebhook(rawBody, 'firma-boton-valida', {
+          type: 'SALE_APPROVED',
+          data: {},
+        }),
+      ).resolves.toBeUndefined();
+      expect(pagosRepo.findOne).not.toHaveBeenCalled();
+      expect(ofertasService.aceptar).not.toHaveBeenCalled();
     });
 
     it('ignora silenciosamente un evento SALE_APPROVED para un payment_id desconocido', async () => {

@@ -24,6 +24,14 @@ describe('POST /pagos/webhook (e2e)', () => {
       .update(Buffer.from(rawBody).toString('base64'))
       .digest('hex');
 
+  // Misma mecánica, pero firmada con la llave secreta de Botón de pagos
+  // (BotonPagoAdapter.verificarFirmaWebhook) en vez de la de API Pagos en
+  // Línea.
+  const firmarBodyBoton = (rawBody: string): string =>
+    createHmac('sha256', process.env.BOLD_BOTON_SECRET_KEY as string)
+      .update(Buffer.from(rawBody).toString('base64'))
+      .digest('hex');
+
   const crearPagoPendiente = async (
     solicitudId: string,
     ofertaId: string,
@@ -37,6 +45,24 @@ describe('POST /pagos/webhook (e2e)', () => {
       estado: 'pendiente',
       boldPaymentIntentId: 'pi_test',
       boldReferenceId,
+    });
+    const guardado = await pagosRepo.save(pago);
+    return guardado.id;
+  };
+
+  const crearPagoBotonPendiente = async (
+    solicitudId: string,
+    ofertaId: string,
+    ordenId: string,
+  ): Promise<string> => {
+    const pagosRepo = dataSource.getRepository(Pago);
+    const pago = pagosRepo.create({
+      solicitudId,
+      ofertaId,
+      monto: 230000,
+      estado: 'pendiente',
+      metodo: 'boton',
+      ordenId,
     });
     const guardado = await pagosRepo.save(pago);
     return guardado.id;
@@ -183,5 +209,192 @@ describe('POST /pagos/webhook (e2e)', () => {
 
     const pago = await dataSource.getRepository(Pago).findOne({ where: { id: pagoId } });
     expect(pago?.estado).toBe('pendiente');
+  });
+
+  it('procesa un SALE_APPROVED de Botón de pagos firmado con su propia llave, localizando el Pago por ordenId (metadata.reference)', async () => {
+    const { solicitudId, ofertaId } = await crearSolicitudConOferta(
+      'Webhook de Botón de pagos localizado por ordenId.',
+    );
+    const ordenId = 'orden-boton-e2e-1';
+    const pagoId = await crearPagoBotonPendiente(solicitudId, ofertaId, ordenId);
+
+    const payload = {
+      type: 'SALE_APPROVED',
+      data: {
+        payment_id: 'payment-id-real-de-bold-1',
+        metadata: { reference: ordenId },
+      },
+    };
+    const rawBody = JSON.stringify(payload);
+    const firma = firmarBodyBoton(rawBody);
+
+    const res = await request(app.getHttpServer())
+      .post('/pagos/webhook')
+      .set('Content-Type', 'application/json')
+      .set('x-bold-signature', firma)
+      .send(rawBody);
+
+    expect(res.status).toBe(200);
+
+    const pago = await dataSource.getRepository(Pago).findOne({ where: { id: pagoId } });
+    expect(pago?.estado).toBe('retenido');
+    expect(pago?.boldReferenceId).toBe('payment-id-real-de-bold-1');
+
+    const solicitud = await request(app.getHttpServer())
+      .get(`/solicitudes/${solicitudId}`)
+      .set('Authorization', `Bearer ${clienteToken}`);
+    expect(solicitud.body.estado).toBe('ejecucion');
+  });
+
+  it('rechaza con 401 un webhook de Botón de pagos que no valida ni con la llave de Botón ni con la de API Pagos en Línea', async () => {
+    const { solicitudId, ofertaId } = await crearSolicitudConOferta(
+      'Webhook de Botón de pagos con una firma que no es de ninguna de las dos llaves.',
+    );
+    const ordenId = 'orden-boton-e2e-2';
+    const pagoId = await crearPagoBotonPendiente(solicitudId, ofertaId, ordenId);
+
+    const payload = {
+      type: 'SALE_APPROVED',
+      data: {
+        payment_id: 'payment-id-real-de-bold-2',
+        metadata: { reference: ordenId },
+      },
+    };
+    const rawBody = JSON.stringify(payload);
+
+    const res = await request(app.getHttpServer())
+      .post('/pagos/webhook')
+      .set('Content-Type', 'application/json')
+      .set('x-bold-signature', 'esta-firma-no-es-valida-para-ninguna-llave')
+      .send(rawBody);
+
+    expect(res.status).toBe(401);
+
+    const pago = await dataSource.getRepository(Pago).findOne({ where: { id: pagoId } });
+    expect(pago?.estado).toBe('pendiente');
+  });
+});
+
+// FEATURE_BOTON_PAGOS está en 'true' en jest-e2e-setup.ts, que cubre el
+// describe de arriba — este describe prueba el endpoint con el flag
+// activo de punta a punta vía HTTP real.
+describe('POST /pagos/boton (e2e)', () => {
+  let app: INestApplication;
+  let dataSource: DataSource;
+  let clienteToken: string;
+  let otroClienteToken: string;
+  let trabajadorToken: string;
+
+  const crearSolicitudConOferta = async (
+    descripcion: string,
+  ): Promise<{ solicitudId: string; ofertaId: string }> => {
+    const solicitud = await request(app.getHttpServer())
+      .post('/solicitudes')
+      .set('Authorization', `Bearer ${clienteToken}`)
+      .send({
+        tipo: 'plomeria',
+        descripcion,
+        presupuesto: 230000,
+        ubicacion: 'Manga, Cartagena',
+        estado: 'publicado',
+      });
+
+    const oferta = await request(app.getHttpServer())
+      .post('/ofertas')
+      .set('Authorization', `Bearer ${trabajadorToken}`)
+      .send({
+        solicitudId: solicitud.body.id,
+        precio: 230000,
+        mensaje: 'Puedo hacer el trabajo con garantía incluida.',
+        fechaInicio: new Date().toISOString().slice(0, 10),
+      });
+
+    return { solicitudId: solicitud.body.id, ofertaId: oferta.body.id };
+  };
+
+  beforeAll(async () => {
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleFixture.createNestApplication();
+    configureApp(app);
+    await app.init();
+    dataSource = app.get(DataSource);
+
+    const suffix = Date.now();
+
+    const cliente = await request(app.getHttpServer()).post('/auth/register').send({
+      username: `e2e_cliente_boton_${suffix}`,
+      password: 'password123',
+      name: 'E2E Cliente Boton',
+      role: 'cliente',
+    });
+    clienteToken = cliente.body.token;
+
+    const otroCliente = await request(app.getHttpServer()).post('/auth/register').send({
+      username: `e2e_otro_cliente_boton_${suffix}`,
+      password: 'password123',
+      name: 'E2E Otro Cliente Boton',
+      role: 'cliente',
+    });
+    otroClienteToken = otroCliente.body.token;
+
+    const trabajador = await request(app.getHttpServer()).post('/auth/register').send({
+      username: `e2e_trabajador_boton_${suffix}`,
+      password: 'password123',
+      name: 'E2E Trabajador Boton',
+      role: 'trabajador',
+    });
+    trabajadorToken = trabajador.body.token;
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('con el flag activo, crea un Pago pendiente con metodo boton y responde los datos para renderizar el botón', async () => {
+    const { solicitudId, ofertaId } = await crearSolicitudConOferta(
+      'Pago por Botón de pagos feliz.',
+    );
+
+    const res = await request(app.getHttpServer())
+      .post('/pagos/boton')
+      .set('Authorization', `Bearer ${clienteToken}`)
+      .send({ ofertaId });
+
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({
+      apiKey: process.env.BOLD_BOTON_IDENTITY_KEY,
+      amount: 230000,
+      currency: 'COP',
+    });
+    expect(res.body.orderId).toBeTruthy();
+    expect(res.body.integritySignature).toBeTruthy();
+    expect(res.body.pagoId).toBeTruthy();
+
+    const pago = await dataSource
+      .getRepository(Pago)
+      .findOne({ where: { id: res.body.pagoId } });
+    expect(pago).toMatchObject({
+      solicitudId,
+      ofertaId,
+      estado: 'pendiente',
+      metodo: 'boton',
+      ordenId: res.body.orderId,
+    });
+  });
+
+  it('rechaza con 403/404 si el cliente que llama no es dueño de la solicitud', async () => {
+    const { ofertaId } = await crearSolicitudConOferta(
+      'Pago por Botón de pagos de otro cliente.',
+    );
+
+    const res = await request(app.getHttpServer())
+      .post('/pagos/boton')
+      .set('Authorization', `Bearer ${otroClienteToken}`)
+      .send({ ofertaId });
+
+    expect(res.status).toBe(403);
   });
 });

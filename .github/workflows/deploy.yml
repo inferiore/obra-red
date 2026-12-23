@@ -86,6 +86,7 @@ jobs:
           push: true
           build-args: |
             VITE_API_URL=/api
+            VITE_FEATURE_BOTON_PAGOS=${{ vars.VITE_FEATURE_BOTON_PAGOS }}
           tags: |
             ${{ env.FRONTEND_IMAGE }}:latest
             ${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
@@ -106,6 +107,9 @@ jobs:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           BOLD_IDENTITY_KEY: ${{ secrets.BOLD_IDENTITY_KEY }}
           BOLD_SECRET_KEY: ${{ secrets.BOLD_SECRET_KEY }}
+          BOLD_BOTON_IDENTITY_KEY: ${{ secrets.BOLD_BOTON_IDENTITY_KEY }}
+          BOLD_BOTON_SECRET_KEY: ${{ secrets.BOLD_BOTON_SECRET_KEY }}
+          FEATURE_BOTON_PAGOS: ${{ vars.FEATURE_BOTON_PAGOS }}
         run: |
           mkdir -p ~/.ssh
           echo "$SSH_KEY" > ~/.ssh/deploy_key
@@ -123,6 +127,9 @@ jobs:
           touch "\$ENV_FILE"
           NEW_IDENTITY="$BOLD_IDENTITY_KEY"
           NEW_SECRET="$BOLD_SECRET_KEY"
+          NEW_BOTON_IDENTITY="$BOLD_BOTON_IDENTITY_KEY"
+          NEW_BOTON_SECRET="$BOLD_BOTON_SECRET_KEY"
+          NEW_FEATURE_BOTON="$FEATURE_BOTON_PAGOS"
           if [ -n "\$NEW_IDENTITY" ]; then
             grep -v '^BOLD_IDENTITY_KEY=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
             mv "\$ENV_FILE.tmp" "\$ENV_FILE"
@@ -132,6 +139,21 @@ jobs:
             grep -v '^BOLD_SECRET_KEY=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
             mv "\$ENV_FILE.tmp" "\$ENV_FILE"
             echo "BOLD_SECRET_KEY=\$NEW_SECRET" >> "\$ENV_FILE"
+          fi
+          if [ -n "\$NEW_BOTON_IDENTITY" ]; then
+            grep -v '^BOLD_BOTON_IDENTITY_KEY=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
+            mv "\$ENV_FILE.tmp" "\$ENV_FILE"
+            echo "BOLD_BOTON_IDENTITY_KEY=\$NEW_BOTON_IDENTITY" >> "\$ENV_FILE"
+          fi
+          if [ -n "\$NEW_BOTON_SECRET" ]; then
+            grep -v '^BOLD_BOTON_SECRET_KEY=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
+            mv "\$ENV_FILE.tmp" "\$ENV_FILE"
+            echo "BOLD_BOTON_SECRET_KEY=\$NEW_BOTON_SECRET" >> "\$ENV_FILE"
+          fi
+          if [ -n "\$NEW_FEATURE_BOTON" ]; then
+            grep -v '^FEATURE_BOTON_PAGOS=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
+            mv "\$ENV_FILE.tmp" "\$ENV_FILE"
+            echo "FEATURE_BOTON_PAGOS=\$NEW_FEATURE_BOTON" >> "\$ENV_FILE"
           fi
           EOF
           # El servidor solo baja las imágenes ya compiladas, nunca las arma.

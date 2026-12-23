@@ -7,8 +7,10 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { randomBytes } from 'crypto';
 import { Pago, PagoEstado } from './pago.entity';
 import { Oferta } from '../ofertas/oferta.entity';
 import { Solicitud } from '../solicitudes/solicitud.entity';
@@ -16,6 +18,8 @@ import { estaExpirada, OfertasService } from '../ofertas/ofertas.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { PAYMENT_PROVIDER } from './payment-provider.interface';
 import type { PaymentProvider } from './payment-provider.interface';
+import { BOTON_PAGO_ADAPTER } from './boton-pago.adapter';
+import type { BotonPagoAdapterInterface } from './boton-pago.adapter';
 import { CrearIntentoDto } from './dto/crear-intento.dto';
 import { EjecutarPagoDto } from './dto/ejecutar-pago.dto';
 
@@ -39,8 +43,11 @@ export class PagosService {
     @InjectRepository(Solicitud)
     private readonly solicitudesRepo: Repository<Solicitud>,
     @Inject(PAYMENT_PROVIDER) private readonly paymentProvider: PaymentProvider,
+    @Inject(BOTON_PAGO_ADAPTER)
+    private readonly botonPagoAdapter: BotonPagoAdapterInterface,
     private readonly ofertasService: OfertasService,
     private readonly notificacionesService: NotificacionesService,
+    private readonly configService: ConfigService,
   ) {}
 
   private async notificar(
@@ -68,11 +75,15 @@ export class PagosService {
     }
   }
 
-  async crearIntento(
-    dto: CrearIntentoDto,
+  // Validación común a cualquier producto de Bold antes de crear un Pago:
+  // la oferta existe, está pendiente y no expiró, y quien paga es el dueño
+  // de la solicitud. Reusada por crearIntento y crearPagoBoton para no
+  // duplicar este bloque.
+  private async validarOfertaParaPago(
+    ofertaId: string,
     clienteUsername: string,
-  ): Promise<{ pagoId: string }> {
-    const oferta = await this.ofertasRepo.findOne({ where: { id: dto.ofertaId } });
+  ): Promise<{ oferta: Oferta; solicitud: Solicitud }> {
+    const oferta = await this.ofertasRepo.findOne({ where: { id: ofertaId } });
     if (!oferta) throw new NotFoundException('Oferta no encontrada');
     if (oferta.estado !== 'pendiente') {
       throw new ConflictException('Esta oferta ya no está disponible para pagar');
@@ -88,6 +99,15 @@ export class PagosService {
     if (solicitud.clienteUsername !== clienteUsername) {
       throw new ForbiddenException('No tienes acceso a esta solicitud');
     }
+
+    return { oferta, solicitud };
+  }
+
+  async crearIntento(
+    dto: CrearIntentoDto,
+    clienteUsername: string,
+  ): Promise<{ pagoId: string }> {
+    const { oferta } = await this.validarOfertaParaPago(dto.ofertaId, clienteUsername);
 
     const { boldPaymentIntentId } = await this.paymentProvider.crearIntento({
       ofertaId: oferta.id,
@@ -105,6 +125,59 @@ export class PagosService {
     const guardado = await this.pagosRepo.save(pago);
 
     return { pagoId: guardado.id };
+  }
+
+  // "Botón de pagos" (producto alternativo de Bold, detrás de
+  // FEATURE_BOTON_PAGOS): a diferencia de crearIntento, Bold cobra en su
+  // propia UI embebida — este método solo prepara los datos para renderizar
+  // ese botón y deja el Pago en 'pendiente' a la espera del webhook.
+  async crearPagoBoton(
+    ofertaId: string,
+    clienteUsername: string,
+  ): Promise<{
+    pagoId: string;
+    apiKey: string;
+    orderId: string;
+    amount: number;
+    currency: 'COP';
+    integritySignature: string;
+    description: string;
+  }> {
+    if (this.configService.get<string>('FEATURE_BOTON_PAGOS') !== 'true') {
+      throw new ConflictException('Botón de pagos no está disponible');
+    }
+
+    const { oferta } = await this.validarOfertaParaPago(ofertaId, clienteUsername);
+
+    // String aleatorio, no derivado del uuid del Pago (evita problemas de
+    // encoding con los guiones del UUID contra el campo "alfanumérico" de
+    // Bold) — es la única correlación de vuelta a nuestro Pago desde el
+    // webhook, que llega como `data.metadata.reference`.
+    const ordenId = randomBytes(16).toString('hex');
+    const { apiKey, integritySignature } = this.botonPagoAdapter.prepararDatosBoton({
+      ordenId,
+      monto: oferta.precio,
+    });
+
+    const pago = this.pagosRepo.create({
+      solicitudId: oferta.solicitudId,
+      ofertaId: oferta.id,
+      monto: oferta.precio,
+      estado: 'pendiente',
+      metodo: 'boton',
+      ordenId,
+    });
+    const guardado = await this.pagosRepo.save(pago);
+
+    return {
+      pagoId: guardado.id,
+      apiKey,
+      orderId: ordenId,
+      amount: oferta.precio,
+      currency: 'COP',
+      integritySignature,
+      description: `Oferta ${oferta.id}`,
+    };
   }
 
   // No se expone la razón exacta por la que un pago no es accesible (no
@@ -200,28 +273,46 @@ export class PagosService {
     signatureHeader: string | undefined,
     payload: any,
   ): Promise<void> {
-    if (
-      !rawBody ||
-      !signatureHeader ||
-      !this.paymentProvider.verificarFirmaWebhook(rawBody, signatureHeader)
-    ) {
+    // Dos llaves posibles (API Pagos en Línea o Botón de pagos, cada una
+    // firmando con la suya) — basta con que una valide. Si ninguna lo hace,
+    // 401 igual que hoy.
+    const firmaValida =
+      !!rawBody &&
+      !!signatureHeader &&
+      (this.paymentProvider.verificarFirmaWebhook(rawBody, signatureHeader) ||
+        this.botonPagoAdapter.verificarFirmaWebhook(rawBody, signatureHeader));
+    if (!firmaValida) {
       throw new UnauthorizedException('Firma de webhook inválida');
     }
 
     const tipo: string | undefined = payload?.type;
-    const paymentId: string | undefined =
-      payload?.data?.payment_id ?? payload?.data?.metadata?.reference;
+    const paymentId: string | undefined = payload?.data?.payment_id;
+    const ordenId: string | undefined = payload?.data?.metadata?.reference;
 
-    if (!paymentId) {
-      this.logger.warn(`Webhook de Bold sin payment_id identificable (type=${tipo})`);
+    if (!paymentId && !ordenId) {
+      this.logger.warn(`Webhook de Bold sin payment_id/reference identificable (type=${tipo})`);
       return;
     }
 
-    const pago = await this.pagosRepo.findOne({
-      where: { boldReferenceId: paymentId },
-    });
+    let pago = paymentId
+      ? await this.pagosRepo.findOne({ where: { boldReferenceId: paymentId } })
+      : null;
+
+    // Botón de pagos: el payment_id real de Bold no se conoce de antemano,
+    // así que se localiza por el ordenId que nosotros fijamos al crear el
+    // Pago (llega como metadata.reference). Si se encuentra por esta vía,
+    // se guarda boldReferenceId para trazabilidad antes de seguir.
+    if (!pago && ordenId) {
+      pago = await this.pagosRepo.findOne({ where: { ordenId } });
+      if (pago && paymentId) {
+        pago.boldReferenceId = paymentId;
+      }
+    }
+
     if (!pago) {
-      this.logger.warn(`Webhook de Bold para un payment_id desconocido: ${paymentId}`);
+      this.logger.warn(
+        `Webhook de Bold para un pago desconocido (payment_id=${paymentId}, reference=${ordenId})`,
+      );
       return;
     }
     if (ESTADOS_TERMINALES.includes(pago.estado)) {

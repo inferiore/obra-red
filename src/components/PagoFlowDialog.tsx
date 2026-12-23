@@ -30,7 +30,8 @@ import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { ApiError } from "@/lib/apiClient";
 import { armarDeviceFingerprint } from "@/lib/deviceFingerprint";
-import { usePagosStore, type PagoEstado } from "@/store/pagosStore";
+import { usePagosStore } from "@/store/pagosStore";
+import { usePagoPolling } from "@/hooks/usePagoPolling";
 import type { Solicitud } from "@/types/solicitud";
 import type { Oferta } from "@/lib/ofertas";
 import { TIPOS_TRABAJO } from "@/types/solicitud";
@@ -63,11 +64,6 @@ const METODOS = [
   { id: "nequi" as const, label: "Nequi / Daviplata", desc: "Próximamente", icon: Smartphone },
 ];
 
-const INTERVALO_POLLING_MS = 3500;
-const TARDANDO_MS = 60000;
-
-const ESTADOS_APROBADOS: PagoEstado[] = ["retenido", "aprobado"];
-
 export const PagoFlowDialog = ({
   solicitud,
   oferta,
@@ -80,7 +76,6 @@ export const PagoFlowDialog = ({
   const { toast } = useToast();
   const crearIntentoPago = usePagosStore((s) => s.crearIntento);
   const ejecutarPago = usePagosStore((s) => s.ejecutar);
-  const consultarEstadoPago = usePagosStore((s) => s.consultarEstado);
 
   const [step, setStep] = useState<"pago" | "procesando" | "exito" | "error">("pago");
   const [metodo, setMetodo] = useState<Metodo>("tarjeta");
@@ -90,7 +85,6 @@ export const PagoFlowDialog = ({
   const [titular, setTitular] = useState("");
   const [pagando, setPagando] = useState(false);
   const [pagoId, setPagoId] = useState<string | null>(null);
-  const [tardando, setTardando] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -102,59 +96,18 @@ export const PagoFlowDialog = ({
       setMetodo("tarjeta");
       setPagando(false);
       setPagoId(null);
-      setTardando(false);
     }
   }, [open]);
 
-  // Polling a GET /pagos/:id/estado (mismo patrón que ChatSolicitudDialog):
-  // llamada inmediata + setInterval, con cleanup en el return. El webhook de
-  // Bold es la fuente de verdad del estado real; esto solo refleja lo que el
-  // backend ya decidió, nunca llama a Bold directamente.
-  useEffect(() => {
-    if (step !== "procesando" || !pagoId) return;
-
-    let activo = true;
-    const inicio = Date.now();
-    setTardando(false);
-
-    const consultar = async () => {
-      try {
-        const estado = await consultarEstadoPago(pagoId);
-        if (!activo) return;
-
-        if (ESTADOS_APROBADOS.includes(estado)) {
-          activo = false;
-          clearInterval(intervalo);
-          setStep("exito");
-          if (solicitud && oferta) onPagoCompletado(solicitud.id, oferta);
-          return;
-        }
-
-        if (estado === "rechazado") {
-          activo = false;
-          clearInterval(intervalo);
-          setStep("error");
-          return;
-        }
-
-        // Sigue "pendiente" (u otro estado transitorio): seguimos esperando,
-        // sin cancelar el pago — Bold ya lo está procesando igual.
-        if (Date.now() - inicio >= TARDANDO_MS) setTardando(true);
-      } catch {
-        // Error de red consultando el estado: se reintenta en el próximo
-        // tick, no se interrumpe el polling por una falla puntual.
-      }
-    };
-
-    const intervalo = setInterval(consultar, INTERVALO_POLLING_MS);
-    consultar();
-
-    return () => {
-      activo = false;
-      clearInterval(intervalo);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, pagoId]);
+  const { tardando } = usePagoPolling({
+    activo: step === "procesando",
+    pagoId,
+    onAprobado: () => {
+      setStep("exito");
+      if (solicitud && oferta) onPagoCompletado(solicitud.id, oferta);
+    },
+    onRechazado: () => setStep("error"),
+  });
 
   if (!solicitud || !oferta) return null;
 

@@ -9,6 +9,11 @@ COPY . .
 # origen, así que no hace falta configurar CORS ni URLs absolutas.
 ARG VITE_API_URL=/api
 ENV VITE_API_URL=$VITE_API_URL
+# Feature flag de build para Bold "Botón de pagos" (spec
+# 2026-12-06-boton-pagos-bold-feature-flag.md) — cambiarlo requiere
+# rebuild + redeploy, no hay toggle en caliente.
+ARG VITE_FEATURE_BOTON_PAGOS=false
+ENV VITE_FEATURE_BOTON_PAGOS=$VITE_FEATURE_BOTON_PAGOS
 RUN npm run build
 
 FROM nginx:1.27-alpine AS runner

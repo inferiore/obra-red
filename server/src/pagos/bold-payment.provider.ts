@@ -1,11 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createHmac, timingSafeEqual } from 'crypto';
 import {
   DeviceFingerprint,
   PaymentProvider,
   TarjetaInput,
 } from './payment-provider.interface';
+import { verificarFirmaHmac } from './verificar-firma-hmac.util';
 
 const BOLD_API_BASE = 'https://api.online.payments.bold.co';
 
@@ -154,19 +154,7 @@ export class BoldPaymentProvider implements PaymentProvider {
     return { refundId };
   }
 
-  // Firma: Base64 del buffer crudo del body -> HMAC-SHA256 (hex) con la llave
-  // secreta -> comparación en tiempo constante contra el header recibido.
   verificarFirmaWebhook(rawBody: Buffer, signatureHeader: string): boolean {
-    if (!rawBody || !signatureHeader) return false;
-
-    const base64Body = rawBody.toString('base64');
-    const firmaEsperada = createHmac('sha256', this.secretKey())
-      .update(base64Body)
-      .digest('hex');
-
-    const esperadoBuf = Buffer.from(firmaEsperada, 'utf8');
-    const recibidoBuf = Buffer.from(signatureHeader, 'utf8');
-    if (esperadoBuf.length !== recibidoBuf.length) return false;
-    return timingSafeEqual(esperadoBuf, recibidoBuf);
+    return verificarFirmaHmac(rawBody, signatureHeader, this.secretKey());
   }
 }

@@ -15,6 +15,7 @@ import { JwtPayload } from '../auth/jwt-payload.interface';
 import { PagosService } from './pagos.service';
 import { CrearIntentoDto } from './dto/crear-intento.dto';
 import { EjecutarPagoDto } from './dto/ejecutar-pago.dto';
+import { CrearPagoBotonDto } from './dto/crear-pago-boton.dto';
 
 @Controller('pagos')
 export class PagosController {
@@ -24,6 +25,17 @@ export class PagosController {
   @Post('intentos')
   crearIntento(@Body() dto: CrearIntentoDto, @Req() req: { user: JwtPayload }) {
     return this.pagosService.crearIntento(dto, req.user.username);
+  }
+
+  // Alternativa a /intentos detrás de FEATURE_BOTON_PAGOS: el cobro lo hace
+  // Bold en su propia UI embebida, acá solo se preparan los datos del botón.
+  @UseGuards(JwtAuthGuard)
+  @Post('boton')
+  crearPagoBoton(
+    @Body() dto: CrearPagoBotonDto,
+    @Req() req: { user: JwtPayload },
+  ) {
+    return this.pagosService.crearPagoBoton(dto.ofertaId, req.user.username);
   }
 
   @UseGuards(JwtAuthGuard)

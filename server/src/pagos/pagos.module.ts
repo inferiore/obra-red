@@ -9,6 +9,7 @@ import { PagosService } from './pagos.service';
 import { PagosController } from './pagos.controller';
 import { PAYMENT_PROVIDER } from './payment-provider.interface';
 import { BoldPaymentProvider } from './bold-payment.provider';
+import { BOTON_PAGO_ADAPTER, BotonPagoAdapter } from './boton-pago.adapter';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { BoldPaymentProvider } from './bold-payment.provider';
   providers: [
     PagosService,
     { provide: PAYMENT_PROVIDER, useClass: BoldPaymentProvider },
+    { provide: BOTON_PAGO_ADAPTER, useClass: BotonPagoAdapter },
   ],
   exports: [PagosService],
 })
