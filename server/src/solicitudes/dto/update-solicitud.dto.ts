@@ -1,5 +1,5 @@
 import { IsIn, IsInt, IsOptional, IsString, Min } from 'class-validator';
-import type { SolicitudEstado, TipoTrabajo } from '../solicitud.entity';
+import type { TipoTrabajo } from '../solicitud.entity';
 
 const TIPOS: TipoTrabajo[] = [
   'albanileria',
@@ -14,23 +14,23 @@ const TIPOS: TipoTrabajo[] = [
   'otro',
 ];
 
+// PATCH parcial: solo campos de contenido. `id` viene de la ruta y `estado`
+// cambia únicamente por los endpoints de acción (/publicar, /cancelar, ...).
 export class UpdateSolicitudDto {
-  @IsString()
-  id: string;
-
+  @IsOptional()
   @IsIn(TIPOS)
-  tipo: TipoTrabajo;
+  tipo?: TipoTrabajo;
 
+  @IsOptional()
   @IsString()
-  descripcion: string;
+  descripcion?: string;
 
+  @IsOptional()
   @IsInt()
   @Min(1)
-  presupuesto: number;
+  presupuesto?: number;
 
+  @IsOptional()
   @IsString()
-  ubicacion: string;
-
-  @IsIn(['borrador', 'publicado'])
-  estado?: SolicitudEstado;
+  ubicacion?: string;
 }

@@ -38,6 +38,7 @@ describe('SolicitudesService', () => {
     contarPorSolicitud: jest.Mock;
     rechazarPendientes: jest.Mock;
     marcarAbandonada: jest.Mock;
+    tieneOfertaDe: jest.Mock;
   };
   let usersService: { findByUsername: jest.Mock };
   let pagosService: {
@@ -65,6 +66,7 @@ describe('SolicitudesService', () => {
       contarPorSolicitud: jest.fn().mockResolvedValue(0),
       rechazarPendientes: jest.fn().mockResolvedValue([]),
       marcarAbandonada: jest.fn(),
+      tieneOfertaDe: jest.fn().mockResolvedValue(false),
     };
     usersService = { findByUsername: jest.fn().mockResolvedValue(null) };
     pagosService = {
@@ -913,11 +915,96 @@ describe('SolicitudesService', () => {
   });
 
   describe('actualizar', () => {
-    it('lanza ConflictException si la solicitud está cancelada, sin guardar', async () => {
-      repo.findOne.mockResolvedValue({ id: 's', estado: 'cancelado' });
+    const base = () => ({
+      id: 's', clienteUsername: 'cliente1', clienteNombre: 'C', estado: 'borrador',
+      tipo: 'plomeria', descripcion: 'd', presupuesto: 100, ubicacion: 'u', trabajadorAsignado: null,
+    });
+    const dto = { presupuesto: 500 } as any;
 
-      await expect(service.actualizar('s', {} as any)).rejects.toBeInstanceOf(ConflictException);
+    it('lanza ConflictException si la solicitud está cancelada, sin guardar', async () => {
+      repo.findOne.mockResolvedValue({ ...base(), estado: 'cancelado' });
+
+      await expect(service.actualizar('s', {} as any, user('cliente', 'cliente1'))).rejects.toBeInstanceOf(ConflictException);
       expect(repo.save).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['cliente ajeno', user('cliente', 'otro')],
+      ['trabajador', user('trabajador', 'trabajador1')],
+    ])('%s recibe 403 sin guardar, en cualquier estado', async (_n, u) => {
+      for (const estado of ['borrador', 'publicado', 'ejecucion', 'cancelado']) {
+        repo.findOne.mockResolvedValue({ ...base(), estado });
+        await expect(service.actualizar('s', dto, u)).rejects.toBeInstanceOf(ForbiddenException);
+      }
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['cliente dueño', user('cliente', 'cliente1')],
+      ['admin', user('admin', 'admin1')],
+    ])('%s edita borrador y publicado sin ofertas conservando el estado', async (_n, u) => {
+      for (const estado of ['borrador', 'publicado']) {
+        repo.findOne.mockResolvedValue({ ...base(), estado });
+        const r = await service.actualizar('s', dto, u);
+        expect(r.estado).toBe(estado);
+        expect(r.presupuesto).toBe(500);
+      }
+    });
+
+    it.each([
+      ['cliente dueño', user('cliente', 'cliente1')],
+      ['admin', user('admin', 'admin1')],
+    ])('%s recibe 409 si está publicado con ofertas', async (_n, u) => {
+      repo.findOne.mockResolvedValue({ ...base(), estado: 'publicado' });
+      ofertasService.contarPorSolicitud.mockResolvedValue(1);
+
+      await expect(service.actualizar('s', dto, u)).rejects.toBeInstanceOf(ConflictException);
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+
+    it.each(['ejecucion', 'revision', 'corrigiendo', 'disputa', 'finalizado'])(
+      'recibe 409 en estado %s (dueño y admin)',
+      async (estado) => {
+        repo.findOne.mockResolvedValue({ ...base(), estado });
+        for (const u of [user('cliente', 'cliente1'), user('admin', 'admin1')]) {
+          await expect(service.actualizar('s', dto, u)).rejects.toBeInstanceOf(ConflictException);
+        }
+        expect(repo.save).not.toHaveBeenCalled();
+      },
+    );
+
+    it('solo modifica los campos enviados y nunca estado, id ni dueño', async () => {
+      repo.findOne.mockResolvedValue(base());
+
+      const r = await service.actualizar(
+        's',
+        { descripcion: 'nueva', id: 'B', estado: 'finalizado', clienteUsername: 'x', trabajadorAsignado: 'y' } as any,
+        user('cliente', 'cliente1'),
+      );
+
+      expect(r).toMatchObject({
+        id: 's', estado: 'borrador', clienteUsername: 'cliente1', trabajadorAsignado: null,
+        descripcion: 'nueva', presupuesto: 100, ubicacion: 'u', tipo: 'plomeria',
+      });
+      expect(repo.findOne).toHaveBeenCalledWith({ where: { id: 's' } });
+    });
+
+    it('notifica al cliente dueño solo cuando edita un admin', async () => {
+      repo.findOne.mockResolvedValue(base());
+      await service.actualizar('s', dto, user('cliente', 'cliente1'));
+      expect(notificacionesService.crear).not.toHaveBeenCalled();
+
+      await service.actualizar('s', dto, user('admin', 'admin1'));
+      expect(notificacionesService.crear).toHaveBeenCalledWith(
+        'cliente1', 'solicitud_editada_admin', expect.any(String), 's', undefined, undefined,
+      );
+    });
+
+    it('una notificación fallida no rompe la edición', async () => {
+      repo.findOne.mockResolvedValue(base());
+      notificacionesService.crear.mockRejectedValue(new Error('boom'));
+
+      await expect(service.actualizar('s', dto, user('admin', 'admin1'))).resolves.toMatchObject({ presupuesto: 500 });
     });
   });
 
@@ -941,42 +1028,162 @@ describe('SolicitudesService', () => {
 
   describe('findAll (visibilidad)', () => {
     const lista = [
-      { id: 's1', clienteUsername: 'cliente1', estado: 'publicado' },
-      { id: 's2', clienteUsername: 'cliente2', estado: 'publicado' },
-      { id: 's3', clienteUsername: 'cliente2', estado: 'cancelado', trabajadorAsignado: 'trabajador1' },
+      { id: 's1', clienteUsername: 'cliente1', clienteNombre: 'Ana Maria Perez', ubicacion: 'Calle 1 #2-3, Chapinero, Bogotá', estado: 'publicado' },
+      { id: 's3', clienteUsername: 'cliente2', clienteNombre: 'Luis Gomez', ubicacion: 'Calle 9 #1-1, Cali', estado: 'ejecucion', trabajadorAsignado: 'trabajador1' },
     ];
+    const oferta = (id: string, solicitudId: string, trabajadorUsername: string) => ({ id, solicitudId, trabajadorUsername });
+    let qb: any;
     beforeEach(() => {
-      (repo as any).find = jest.fn().mockResolvedValue(lista);
-      ofertasService.findBySolicitudIds.mockResolvedValue(new Map());
+      qb = {
+        select: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue(lista),
+      };
+      (repo as any).createQueryBuilder = jest.fn().mockReturnValue(qb);
+      ofertasService.findBySolicitudIds.mockResolvedValue(
+        new Map([
+          ['s1', [oferta('o1', 's1', 'trabajador1'), oferta('o2', 's1', 'trabajador2')]],
+          ['s3', [oferta('o3', 's3', 'trabajador1')]],
+        ]),
+      );
     });
 
-    it('el cliente es privilegiado solo en sus solicitudes', async () => {
+    it('filtra en la consulta por rol: cliente solo las suyas', async () => {
       await service.findAll(user('cliente', 'cliente1'));
+
+      expect(qb.where).toHaveBeenCalledWith('s.clienteUsername = :username', { username: 'cliente1' });
+    });
+
+    it('filtra en la consulta por rol: trabajador publicado, asignado u oferta propia', async () => {
+      await service.findAll(user('trabajador', 'trabajador1'));
+
+      const [cond, params] = qb.where.mock.calls[0];
+      expect(cond).toContain("s.estado = 'publicado'");
+      expect(cond).toContain('s.trabajadorAsignado = :username');
+      expect(cond).toContain('FROM ofertas o WHERE o.trabajadorUsername = :username');
+      expect(params).toEqual({ username: 'trabajador1' });
+    });
+
+    it('admin sin filtro; rol desconocido, vacío sin consultar', async () => {
+      await service.findAll(user('admin', 'admin1'));
+      expect(qb.where).not.toHaveBeenCalled();
+
+      qb.getMany.mockClear();
+      await expect(service.findAll(user('otro' as any, 'x'))).resolves.toEqual([]);
+      expect(qb.getMany).not.toHaveBeenCalled();
+    });
+
+    it('el cliente es privilegiado solo en sus solicitudes y ve todas sus ofertas', async () => {
+      qb.getMany.mockResolvedValue([lista[0]]);
+      const r = await service.findAll(user('cliente', 'cliente1'));
 
       const privilegiadas = ofertasService.findBySolicitudIds.mock.calls[0][1] as Set<string>;
       expect([...privilegiadas]).toEqual(['s1']);
+      expect(r[0].ofertas.map((o) => o.id)).toEqual(['o1', 'o2']);
+      expect(r[0].ubicacion).toBe('Calle 1 #2-3, Chapinero, Bogotá');
     });
 
-    it('el admin es privilegiado en todas', async () => {
-      await service.findAll(user('admin', 'admin1'));
+    it('el admin es privilegiado en todas y no recorta', async () => {
+      const r = await service.findAll(user('admin', 'admin1'));
 
       const privilegiadas = ofertasService.findBySolicitudIds.mock.calls[0][1] as Set<string>;
-      expect([...privilegiadas].sort()).toEqual(['s1', 's2', 's3']);
+      expect([...privilegiadas].sort()).toEqual(['s1', 's3']);
+      expect(r[0].ofertas).toHaveLength(2);
+      expect(r[0].clienteNombre).toBe('Ana Maria Perez');
     });
 
-    it('un trabajador no es privilegiado en ninguna', async () => {
-      await service.findAll(user('trabajador', 'trabajador1'));
+    it('el trabajador no es privilegiado, solo ve sus ofertas y recibe datos recortados salvo en la asignada', async () => {
+      const r = await service.findAll(user('trabajador', 'trabajador1'));
 
       const privilegiadas = ofertasService.findBySolicitudIds.mock.calls[0][1] as Set<string>;
       expect(privilegiadas.size).toBe(0);
+      expect(r[0].ofertas.map((o) => o.id)).toEqual(['o1']);
+      expect(r[0].ubicacion).toBe('Bogotá');
+      expect(r[0].clienteNombre).toBe('Ana');
+      // asignada: datos completos
+      expect(r[1].ubicacion).toBe('Calle 9 #1-1, Cali');
+      expect(r[1].clienteNombre).toBe('Luis Gomez');
     });
 
-    it('una solicitud cancelada solo la ve el trabajador asignado (no otros trabajadores)', async () => {
-      const asignado = await service.findAll(user('trabajador', 'trabajador1'));
-      const otro = await service.findAll(user('trabajador', 'trabajador2'));
+    it('otro trabajador sin oferta en s1 no ve la oferta de trabajador1', async () => {
+      const r = await service.findAll(user('trabajador', 'trabajador3'));
 
-      expect(asignado.map((s) => s.id)).toContain('s3');
-      expect(otro.map((s) => s.id)).not.toContain('s3');
+      expect(r.every((s) => s.ofertas.length === 0)).toBe(true);
+    });
+
+    it('hace una sola consulta de ofertas (sin N+1)', async () => {
+      await service.findAll(user('admin', 'admin1'));
+
+      expect(ofertasService.findBySolicitudIds).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('findOneVisible', () => {
+    const fila = (over: object = {}) => ({
+      id: 's', clienteUsername: 'cliente1', clienteNombre: 'Ana Perez', ubicacion: 'Calle 1 #2, Bogotá',
+      estado: 'publicado', trabajadorAsignado: null, codigoVerificacion: '123456', ...over,
+    });
+    beforeEach(() => {
+      ofertasService.tieneOfertaDe.mockResolvedValue(false);
+    });
+
+    it('404 si no existe', async () => {
+      repo.findOne.mockResolvedValue(null);
+      await expect(service.findOneVisible('s', user('admin', 'a'))).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('nunca devuelve codigoVerificacion, para ningún rol', async () => {
+      for (const [u, over] of [
+        [user('admin', 'a'), {}],
+        [user('cliente', 'cliente1'), {}],
+        [user('trabajador', 'trabajador1'), { estado: 'ejecucion', trabajadorAsignado: 'trabajador1' }],
+        [user('trabajador', 'trabajador2'), {}],
+      ] as const) {
+        repo.findOne.mockResolvedValue(fila(over));
+        const r = await service.findOneVisible('s', u);
+        expect(r).not.toHaveProperty('codigoVerificacion');
+      }
+    });
+
+    it('cliente ajeno recibe 404', async () => {
+      repo.findOne.mockResolvedValue(fila());
+      await expect(service.findOneVisible('s', user('cliente', 'otro'))).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('admin ve un borrador; cliente dueño ve su borrador completo', async () => {
+      repo.findOne.mockResolvedValue(fila({ estado: 'borrador' }));
+      await expect(service.findOneVisible('s', user('admin', 'a'))).resolves.toMatchObject({ ubicacion: 'Calle 1 #2, Bogotá' });
+      await expect(service.findOneVisible('s', user('cliente', 'cliente1'))).resolves.toMatchObject({ clienteNombre: 'Ana Perez' });
+    });
+
+    it('trabajador no asignado ve una publicada recortada', async () => {
+      repo.findOne.mockResolvedValue(fila());
+      const r = await service.findOneVisible('s', user('trabajador', 'trabajador2'));
+      expect(r).toMatchObject({ ubicacion: 'Bogotá', clienteNombre: 'Ana' });
+      expect(ofertasService.tieneOfertaDe).not.toHaveBeenCalled();
+    });
+
+    it('trabajador sin relación con una solicitud no publicada recibe 404', async () => {
+      for (const estado of ['borrador', 'ejecucion', 'cancelado']) {
+        repo.findOne.mockResolvedValue(fila({ estado, trabajadorAsignado: estado === 'ejecucion' ? 'otro' : null }));
+        await expect(service.findOneVisible('s', user('trabajador', 'trabajador2'))).rejects.toBeInstanceOf(NotFoundException);
+      }
+    });
+
+    it('trabajador con oferta ve la cancelada como historial, recortada', async () => {
+      repo.findOne.mockResolvedValue(fila({ estado: 'cancelado' }));
+      ofertasService.tieneOfertaDe.mockResolvedValue(true);
+      await expect(service.findOneVisible('s', user('trabajador', 'trabajador2'))).resolves.toMatchObject({
+        estado: 'cancelado', ubicacion: 'Bogotá',
+      });
+    });
+
+    it('trabajador asignado ve datos completos', async () => {
+      repo.findOne.mockResolvedValue(fila({ estado: 'ejecucion', trabajadorAsignado: 'trabajador1' }));
+      await expect(service.findOneVisible('s', user('trabajador', 'trabajador1'))).resolves.toMatchObject({
+        ubicacion: 'Calle 1 #2, Bogotá', clienteNombre: 'Ana Perez',
+      });
     });
   });
 

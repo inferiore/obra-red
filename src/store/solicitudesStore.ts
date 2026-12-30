@@ -18,6 +18,14 @@ export interface ArchivoAdjunto {
   objectId: string;
 }
 
+export interface ActualizarSolicitudInput {
+  id: string;
+  tipo?: Solicitud["tipo"];
+  descripcion?: string;
+  presupuesto?: number;
+  ubicacion?: string;
+}
+
 interface SolicitudesState {
   solicitudes: Solicitud[];
   loading: boolean;
@@ -48,12 +56,9 @@ interface SolicitudesState {
   // El trabajador asignado la abandona: vuelve a `publicado`.
   abandonar: (id: string, motivo: string, detalle?: string) => Promise<Solicitud>;
   fetchMotivosCancelacion: () => Promise<MotivosCancelacionPorRol>;
-  actualizar?: (
-    data: Omit<
-      Solicitud,
-      "createdAt" | "clienteUsername" | "clienteNombre" | "correcciones" | "correccionesCount"
-    >
-  ) => Promise<Solicitud | null>;
+  // PATCH /solicitudes/:id: solo los 4 campos editables (el id va en la URL).
+  // `estado` no se envía: publicar es `publicar(id)`.
+  actualizar?: (data: ActualizarSolicitudInput) => Promise<Solicitud | null>;
   subirEvidencias: (id: string, data: { nota?: string }) => Promise<Solicitud>;
   subirEvidenciaDisputa: (id: string) => Promise<void>;
   solicitarCorreccion: (id: string, comentario: string) => Promise<Solicitud>;
@@ -212,15 +217,15 @@ export const useSolicitudesStore = create<SolicitudesState>()((set, get) => ({
     return motivos;
   },
 
-  actualizar: async (data) => {
-    const updated = await apiFetch<Solicitud>(`/solicitudes/${data.id}`, {
+  actualizar: async ({ id, tipo, descripcion, presupuesto, ubicacion }) => {
+    const updated = await apiFetch<Solicitud>(`/solicitudes/${id}`, {
       method: "PATCH",
-      body: data,
+      body: { tipo, descripcion, presupuesto, ubicacion },
       token: authToken(),
     });
     set((state) => ({
       solicitudes: state.solicitudes.map((item) =>
-        item.id === data.id ? updated : item
+        item.id === id ? { ...updated, ofertas: updated.ofertas ?? item.ofertas } : item
       ),
     }));
     return updated;

@@ -42,8 +42,8 @@ export class SolicitudesController {
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.solicitudesService.findOne(id);
+  findOne(@Param('id') id: string, @Req() req: { user: JwtPayload }) {
+    return this.solicitudesService.findOneVisible(id, req.user);
   }
 
   @Get(':id/codigo-verificacion')
@@ -104,9 +104,15 @@ export class SolicitudesController {
     return this.solicitudesService.abandonar(id, req.user, dto);
   }
 
-  @Patch(':id/')
-  actualizar(@Param('id') id: string, @Body() dto: UpdateSolicitudDto) {
-    return this.solicitudesService.actualizar(id, dto);
+  @Patch(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('cliente', 'admin')
+  actualizar(
+    @Param('id') id: string,
+    @Body() dto: UpdateSolicitudDto,
+    @Req() req: { user: JwtPayload },
+  ) {
+    return this.solicitudesService.actualizar(id, dto, req.user);
   }
 
   @Patch(':id/evidencias')

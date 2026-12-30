@@ -224,6 +224,9 @@ const Dashboard = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
   const [openForm, setOpenForm] = useState(false);
+  const [vistaTrabajador, setVistaTrabajador] = useState<"disponibles" | "historial">(
+    "disponibles"
+  );
   const [filter, setFilter] = useState<SolicitudEstado | "todas">("todas");
   const [tipoFilter, setTipoFilter] = useState<string>("todas");
   const [search, setSearch] = useState("");
@@ -248,9 +251,16 @@ const Dashboard = () => {
     setDetalle(null);
   };
 
-  const handleActualizar = (s) => {
+  const handleActualizar = (s: Solicitud) => {
     setSolicitud(s);
     setOpenForm(true);
+  };
+
+  // Al cerrar se limpia la solicitud en edición: "Nueva solicitud" siempre
+  // abre un formulario vacío que crea.
+  const handleFormOpenChange = (v: boolean) => {
+    setOpenForm(v);
+    if (!v) setSolicitud(null);
   };
 
   const isCliente = user?.role === "cliente";
@@ -282,16 +292,32 @@ const Dashboard = () => {
       .map((s) => s.id);
   }, [isTrabajador, solicitudes, username]);
 
+  // Trabajador: el backend ya devuelve solo lo visible (feed publicado +
+  // asignadas + historial donde ofertó). "Disponibles" = publicadas sin oferta
+  // pendiente propia + sus trabajos asignados; el resto es historial de solo
+  // lectura (sin duplicar entre ambas listas).
+  const { disponiblesTrabajador, historialTrabajador } = useMemo(() => {
+    if (!isTrabajador) return { disponiblesTrabajador: [], historialTrabajador: [] };
+    const disponibles: Solicitud[] = [];
+    const historial: Solicitud[] = [];
+    for (const s of solicitudes) {
+      const esDisponible =
+        (s.estado === "publicado" && !misOfertasSolicitudIds.includes(s.id)) ||
+        (s.trabajadorAsignado === username && s.estado !== "borrador");
+      (esDisponible ? disponibles : historial).push(s);
+    }
+    return { disponiblesTrabajador: disponibles, historialTrabajador: historial };
+  }, [isTrabajador, solicitudes, username, misOfertasSolicitudIds]);
+
+  const enHistorial = isTrabajador && vistaTrabajador === "historial";
+
   const baseList = useMemo(() => {
     if (!user) return [];
     if (isCliente) return porUsuario(username);
     if (isTrabajador) {
-      return solicitudes.filter(
-        (s) =>
-          (s.estado === "publicado" &&
-            !misOfertasSolicitudIds.includes(s.id)) ||
-          (s.trabajadorAsignado === username && s.estado !== "borrador")
-      );
+      return vistaTrabajador === "historial"
+        ? historialTrabajador
+        : disponiblesTrabajador;
     }
     return solicitudes;
   }, [
@@ -301,7 +327,9 @@ const Dashboard = () => {
     porUsuario,
     solicitudes,
     username,
-    misOfertasSolicitudIds,
+    vistaTrabajador,
+    disponiblesTrabajador,
+    historialTrabajador,
   ]);
 
   const filtered = useMemo(() => {
@@ -426,7 +454,7 @@ const Dashboard = () => {
           </div>
 
           {isCliente && (
-            <Dialog open={openForm} onOpenChange={setOpenForm}>
+            <Dialog open={openForm} onOpenChange={handleFormOpenChange}>
               <DialogTrigger asChild>
                 <Button size="lg" className="shadow-elevated">
                   <Plus size={18} />
@@ -435,20 +463,39 @@ const Dashboard = () => {
               </DialogTrigger>
               <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
-                  <DialogTitle>Nueva solicitud de trabajo</DialogTitle>
+                  <DialogTitle>
+                    {solicitud ? "Editar solicitud" : "Nueva solicitud"}
+                  </DialogTitle>
                   <DialogDescription>
-                    Completa los datos. Puedes guardar como borrador o publicar
-                    de inmediato.
+                    {solicitud
+                      ? "Actualiza los datos de tu solicitud."
+                      : "Completa los datos. Puedes guardar como borrador o publicar de inmediato."}
                   </DialogDescription>
                 </DialogHeader>
                 <SolicitudForm
-                  onClose={() => setOpenForm(false)}
+                  key={solicitud?.id ?? "nueva"}
+                  onClose={() => handleFormOpenChange(false)}
                   solicitud={solicitud}
                 />
               </DialogContent>
             </Dialog>
           )}
         </div>
+
+        {isTrabajador && (
+          <Tabs
+            value={vistaTrabajador}
+            onValueChange={(v) => {
+              setVistaTrabajador(v as "disponibles" | "historial");
+              setFilter("todas");
+            }}
+          >
+            <TabsList>
+              <TabsTrigger value="disponibles">Disponibles y mis trabajos</TabsTrigger>
+              <TabsTrigger value="historial">Historial de ofertas</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        )}
 
         {/* Stats */}
         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3">
@@ -535,7 +582,9 @@ const Dashboard = () => {
                 typeof SolicitudCard
               >[0]["secondaryAction"];
 
-              if (
+              if (enHistorial) {
+                // Historial de solo lectura: sin acciones.
+              } else if (
                 isTrabajador &&
                 (s.estado === "ejecucion" || s.estado === "corrigiendo")
               ) {
@@ -577,6 +626,16 @@ const Dashboard = () => {
                   onClick: () => setProgresoOf(s),
                   icon: <Clock size={14} />,
                 };
+              } else if (
+                isCliente &&
+                s.estado === "publicado" &&
+                (s.ofertas?.length ?? 0) === 0
+              ) {
+                action = {
+                  label: "Actualizar",
+                  onClick: () => handleActualizar(s),
+                  icon: <PenIcon size={14} />,
+                };
               } else if (isCliente && s.estado === "borrador") {
                 action = {
                   label: "Publicar ahora",
@@ -603,6 +662,7 @@ const Dashboard = () => {
               // activo (ejecucion/revision/corrigiendo/disputa) que no tenga
               // ya ocupados ambos slots de acción de la tarjeta.
               if (
+                !enHistorial &&
                 isTrabajador &&
                 s.trabajadorAsignado === username &&
                 puedeVerCarnet(s)
@@ -641,7 +701,7 @@ const Dashboard = () => {
                       : undefined
                   }
                   onAbandonar={
-                    isTrabajador && puedeAbandonar(s, username)
+                    isTrabajador && !enHistorial && puedeAbandonar(s, username)
                       ? () => setAbandonarOf(s)
                       : undefined
                   }

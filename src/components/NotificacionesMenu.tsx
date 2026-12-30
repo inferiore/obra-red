@@ -40,6 +40,7 @@ const resolverDialogTipo = (tipo: string, role?: UserRole): DialogTipo => {
     case "solicitud_abandonada":
     case "solicitud_cancelada_admin":
     case "pago_solicitud_cancelada_admin":
+    case "solicitud_editada_admin":
       return "detalle";
     case "solicitud_en_disputa":
     case "disputa_resuelta":

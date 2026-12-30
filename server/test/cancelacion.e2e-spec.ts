@@ -432,7 +432,10 @@ describe('Cancelación y abandono de solicitudes (e2e)', () => {
       const solicitud = await http().get(`/solicitudes/${solicitudId}`).set(auth(clienteToken));
       expect(solicitud.body).toMatchObject({ estado: 'ejecucion' });
       expect(solicitud.body.trabajadorAsignado).toBe(usuarios['trabajador' + solicitud.body.trabajadorAsignado]);
-      expect(solicitud.body.codigoVerificacion).toMatch(/^\d{4}$/);
+      // El detalle ya no expone el código; sale solo por su endpoint dedicado.
+      expect(solicitud.body).not.toHaveProperty('codigoVerificacion');
+      const codigo = await http().get(`/solicitudes/${solicitudId}/codigo-verificacion`).set(auth(clienteToken));
+      expect(codigo.body.codigo).toMatch(/^\d{4}$/);
       expect((await pagoDe(pagoNuevoId)).estado).toBe('retenido');
       expect((await pagoDe(pagoViejoId)).estado).toBe('pendiente_reconciliacion_manual');
       const ofertas = dataSource.getRepository(Oferta);

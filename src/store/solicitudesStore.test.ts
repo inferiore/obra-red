@@ -35,6 +35,39 @@ describe("solicitudesStore", () => {
     useSolicitudesStore.setState({ solicitudes: [], loading: false });
   });
 
+  describe("actualizar", () => {
+    it("envía solo tipo/descripcion/presupuesto/ubicacion (sin id ni estado) y conserva las ofertas embebidas", async () => {
+      const previa = crearSolicitud({ id: "sol-1", estado: "borrador", ofertas: [] });
+      useSolicitudesStore.setState({ solicitudes: [previa] });
+      mockedApiFetch.mockResolvedValueOnce(
+        crearSolicitud({ id: "sol-1", estado: "borrador", descripcion: "Nueva" })
+      );
+
+      await useSolicitudesStore.getState().actualizar({
+        id: "sol-1",
+        tipo: "plomeria",
+        descripcion: "Nueva",
+        presupuesto: 100000,
+        ubicacion: "Bogotá",
+        estado: "publicado",
+      } as never);
+
+      expect(mockedApiFetch).toHaveBeenCalledWith("/solicitudes/sol-1", {
+        method: "PATCH",
+        body: {
+          tipo: "plomeria",
+          descripcion: "Nueva",
+          presupuesto: 100000,
+          ubicacion: "Bogotá",
+        },
+        token: "fake-token",
+      });
+      const guardada = useSolicitudesStore.getState().solicitudes[0];
+      expect(guardada.descripcion).toBe("Nueva");
+      expect(guardada.ofertas).toEqual([]);
+    });
+  });
+
   describe("fetchOne", () => {
     it("agrega la solicitud al store cuando no existe una entrada previa con ese id (navegación directa)", async () => {
       const solicitud = crearSolicitud();

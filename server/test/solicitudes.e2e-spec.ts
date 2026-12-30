@@ -322,6 +322,149 @@ describe('Transiciones de estado restringidas (e2e)', () => {
     expect(lista.status).toBe(200);
     expect(lista.body.find((s: { id: string }) => s.id === id)).toBeUndefined();
     expect(detalle.status).toBe(404);
-    expect(ofertas.body).toEqual([]);
+    expect(ofertas.status).toBe(404);
+  });
+});
+
+describe('Visibilidad y edición de solicitudes (e2e)', () => {
+  let app: INestApplication;
+  let clienteToken: string;
+  let otroClienteToken: string;
+  let trabajadorToken: string;
+  let otroTrabajadorToken: string;
+  let adminToken: string;
+  let adminUsername: string;
+
+  const registrar = async (prefijo: string, role: string) => {
+    const username = `e2e_${prefijo}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    const res = await request(app.getHttpServer())
+      .post('/auth/register')
+      .send({ username, password: 'password123', name: `Ana Maria ${prefijo}`, role });
+    return { token: res.body.token as string, username };
+  };
+  const auth = (t: string) => ({ Authorization: `Bearer ${t}` });
+  const crear = async (estado: 'borrador' | 'publicado', token = clienteToken) => {
+    const res = await request(app.getHttpServer())
+      .post('/solicitudes')
+      .set(auth(token))
+      .send({
+        tipo: 'plomeria',
+        descripcion: 'Solicitud para probar visibilidad por rol.',
+        presupuesto: 250000,
+        ubicacion: 'Calle 45 #12-34, Chapinero, Bogotá',
+        estado,
+      });
+    return res.body.id as string;
+  };
+  const ofertar = (id: string, token: string) =>
+    request(app.getHttpServer())
+      .post('/ofertas')
+      .set(auth(token))
+      .send({ solicitudId: id, precio: 100000, mensaje: 'Puedo hacerlo', fechaInicio: '2030-01-01' });
+
+  beforeAll(async () => {
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    app = moduleFixture.createNestApplication();
+    configureApp(app);
+    await app.init();
+    clienteToken = (await registrar('vis_cliente', 'cliente')).token;
+    otroClienteToken = (await registrar('vis_otro', 'cliente')).token;
+    trabajadorToken = (await registrar('vis_trab', 'trabajador')).token;
+    otroTrabajadorToken = (await registrar('vis_trab2', 'trabajador')).token;
+    const admin = await registrar('vis_admin', 'admin');
+    adminToken = admin.token;
+    adminUsername = admin.username;
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  const lista = async (token: string) =>
+    (await request(app.getHttpServer()).get('/solicitudes').set(auth(token))).body as any[];
+
+  it('el cliente solo ve sus solicitudes; el detalle ajeno da 404', async () => {
+    const id = await crear('publicado');
+
+    expect((await lista(clienteToken)).some((s) => s.id === id)).toBe(true);
+    expect((await lista(otroClienteToken)).some((s) => s.id === id)).toBe(false);
+    const detalle = await request(app.getHttpServer()).get(`/solicitudes/${id}`).set(auth(otroClienteToken));
+    expect(detalle.status).toBe(404);
+    const ofertas = await request(app.getHttpServer()).get(`/ofertas?solicitudId=${id}`).set(auth(otroClienteToken));
+    expect(ofertas.status).toBe(404);
+  });
+
+  it('el trabajador no ve borradores ajenos pero sí publicadas con datos recortados', async () => {
+    const borrador = await crear('borrador');
+    const publicada = await crear('publicado');
+
+    const l = await lista(trabajadorToken);
+    expect(l.some((s) => s.id === borrador)).toBe(false);
+    const p = l.find((s) => s.id === publicada);
+    expect(p.ubicacion).toBe('Bogotá');
+    expect(p.clienteNombre).toBe('Ana');
+    expect((await request(app.getHttpServer()).get(`/solicitudes/${borrador}`).set(auth(trabajadorToken))).status).toBe(404);
+  });
+
+  it('el trabajador solo ve su propia oferta, y conserva el historial si la solicitud queda cancelada', async () => {
+    const id = await crear('publicado');
+    expect((await ofertar(id, trabajadorToken)).status).toBe(201);
+    expect((await ofertar(id, otroTrabajadorToken)).status).toBe(201);
+
+    const propio = (await lista(trabajadorToken)).find((s) => s.id === id);
+    expect(propio.ofertas).toHaveLength(1);
+    const ofertasHttp = await request(app.getHttpServer()).get(`/ofertas?solicitudId=${id}`).set(auth(trabajadorToken));
+    expect(ofertasHttp.body).toHaveLength(1);
+    const dueno = (await lista(clienteToken)).find((s) => s.id === id);
+    expect(dueno.ofertas).toHaveLength(2);
+
+    await app.get(getRepositoryToken(Solicitud)).update(id, { estado: 'cancelado' });
+    const historial = (await lista(trabajadorToken)).find((s) => s.id === id);
+    expect(historial?.estado).toBe('cancelado');
+    expect(historial?.ubicacion).toBe('Bogotá');
+  });
+
+  it('el detalle nunca incluye codigoVerificacion y el admin ve todo', async () => {
+    const id = await crear('borrador');
+
+    const dueno = await request(app.getHttpServer()).get(`/solicitudes/${id}`).set(auth(clienteToken));
+    const admin = await request(app.getHttpServer()).get(`/solicitudes/${id}`).set(auth(adminToken));
+    expect(dueno.status).toBe(200);
+    expect(dueno.body).not.toHaveProperty('codigoVerificacion');
+    expect(admin.status).toBe(200);
+    expect(admin.body).not.toHaveProperty('codigoVerificacion');
+    expect(admin.body.ubicacion).toBe('Calle 45 #12-34, Chapinero, Bogotá');
+  });
+
+  it('PATCH: ajeno y trabajador reciben 403 sin cambios; dueño edita sin cambiar estado', async () => {
+    const id = await crear('publicado');
+    const patch = (token: string, body: object) =>
+      request(app.getHttpServer()).patch(`/solicitudes/${id}`).set(auth(token)).send(body);
+
+    expect((await patch(otroClienteToken, { presupuesto: 1 })).status).toBe(403);
+    expect((await patch(trabajadorToken, { presupuesto: 1 })).status).toBe(403);
+
+    const ok = await patch(clienteToken, { presupuesto: 300000, estado: 'borrador', id: 'otra', clienteUsername: 'x' });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ id, presupuesto: 300000, estado: 'publicado' });
+    expect(ok.body.clienteUsername).not.toBe('x');
+    expect((await patch(clienteToken, { presupuesto: 0 })).status).toBe(400);
+  });
+
+  it('PATCH: con ofertas devuelve 409 también para el admin; sin ofertas el admin edita', async () => {
+    const conOfertas = await crear('publicado');
+    await ofertar(conOfertas, trabajadorToken);
+    const sinOfertas = await crear('publicado');
+
+    const dueno = await request(app.getHttpServer()).patch(`/solicitudes/${conOfertas}`).set(auth(clienteToken)).send({ presupuesto: 5 });
+    const admin = await request(app.getHttpServer()).patch(`/solicitudes/${conOfertas}`).set(auth(adminToken)).send({ presupuesto: 5 });
+    const adminOk = await request(app.getHttpServer()).patch(`/solicitudes/${sinOfertas}`).set(auth(adminToken)).send({ presupuesto: 5 });
+
+    expect(dueno.status).toBe(409);
+    expect(admin.status).toBe(409);
+    expect(adminOk.status).toBe(200);
+    expect(adminUsername).toBeTruthy();
   });
 });

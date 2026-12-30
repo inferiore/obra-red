@@ -33,6 +33,7 @@ export const SolicitudForm = ({ onClose, solicitud }: Props) => {
   const user = useAuthStore((s) => s.user);
   const crear = useSolicitudesStore((s) => s.crear);
   const actualizar = useSolicitudesStore((s) => s.actualizar);
+  const publicar = useSolicitudesStore((s) => s.publicar);
   const adjuntar = useSolicitudesStore((s) => s.adjuntarFotos);
 
   const { toast } = useToast();
@@ -61,6 +62,9 @@ export const SolicitudForm = ({ onClose, solicitud }: Props) => {
 
   const removeFoto = (idx: number) =>
     setFotos((prev) => prev.filter((_, i) => i !== idx));
+
+  // En edición, una solicitud ya publicada solo guarda cambios (no vuelve a borrador).
+  const yaPublicada = solicitud?.estado === "publicado";
 
   const submit = async (estado: SolicitudEstado) => {
     if (submitting || !user) return;
@@ -100,29 +104,47 @@ export const SolicitudForm = ({ onClose, solicitud }: Props) => {
           await adjuntar(solicitudResponse.id, "solicitud", fotos);
         }
       } else {
+        // El PATCH nunca cambia el estado: publicar va por /publicar.
         await actualizar({
           id: solicitud.id,
           tipo: tipo as TipoTrabajo,
           descripcion: descripcion.trim(),
           presupuesto: presupuestoNum,
           ubicacion: ubicacion.trim(),
-          estado: estado,
         });
+        if (estado === "publicado" && solicitud.estado === "borrador") {
+          await publicar(solicitud.id);
+        }
       }
 
-      toast({
-        title:
-          estado === "publicado" ? "Solicitud publicada" : "Borrador guardado",
-        description:
-          estado === "publicado"
-            ? "Los trabajadores ya pueden ver tu solicitud."
-            : "Puedes editarla y publicarla luego.",
-      });
+      if (yaPublicada) {
+        toast({ title: "Cambios guardados" });
+      } else {
+        toast({
+          title:
+            estado === "publicado" ? "Solicitud publicada" : "Borrador guardado",
+          description:
+            estado === "publicado"
+              ? "Los trabajadores ya pueden ver tu solicitud."
+              : "Puedes editarla y publicarla luego.",
+        });
+      }
       onClose();
     } catch (e) {
+      let description = "Intenta de nuevo.";
+      if (e instanceof ApiError) {
+        if (e.status === 409) {
+          description =
+            "Esta solicitud ya recibió ofertas o cambió de estado y no se puede editar.";
+        } else if (e.status === 403) {
+          description = "No tienes permiso para editar esta solicitud.";
+        } else {
+          description = e.message;
+        }
+      }
       toast({
         title: "No se pudo guardar la solicitud",
-        description: e instanceof ApiError ? e.message : "Intenta de nuevo.",
+        description,
         variant: "destructive",
       });
     } finally {
@@ -242,23 +264,36 @@ export const SolicitudForm = ({ onClose, solicitud }: Props) => {
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3 pt-2">
-        <Button
-          type="button"
-          variant="outline"
-          className="flex-1 h-11"
-          onClick={() => submit("borrador")}
-          disabled={submitting !== null}
-        >
-          {submitting === "borrador" ? "Guardando..." : "Guardar borrador"}
-        </Button>
-        <Button
-          type="button"
-          className="flex-1 h-11"
-          onClick={() => submit("publicado")}
-          disabled={submitting !== null}
-        >
-          {submitting === "publicado" ? "Publicando..." : "Publicar solicitud"}
-        </Button>
+        {yaPublicada ? (
+          <Button
+            type="button"
+            className="flex-1 h-11"
+            onClick={() => submit("publicado")}
+            disabled={submitting !== null}
+          >
+            {submitting ? "Guardando..." : "Guardar cambios"}
+          </Button>
+        ) : (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              className="flex-1 h-11"
+              onClick={() => submit("borrador")}
+              disabled={submitting !== null}
+            >
+              {submitting === "borrador" ? "Guardando..." : "Guardar borrador"}
+            </Button>
+            <Button
+              type="button"
+              className="flex-1 h-11"
+              onClick={() => submit("publicado")}
+              disabled={submitting !== null}
+            >
+              {submitting === "publicado" ? "Publicando..." : "Publicar solicitud"}
+            </Button>
+          </>
+        )}
       </div>
     </div>
   );

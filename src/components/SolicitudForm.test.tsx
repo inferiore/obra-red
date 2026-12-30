@@ -149,4 +149,78 @@ describe("SolicitudForm", () => {
       expect.objectContaining({ method: "POST" }),
     );
   });
+  describe("modo edición", () => {
+    const borrador: Solicitud = { ...solicitudCreada, estado: "borrador" };
+
+    it("Publicar = PATCH /solicitudes/:id con solo los 4 campos y luego /publicar", async () => {
+      mockedApiFetch
+        .mockResolvedValueOnce(borrador) // PATCH /solicitudes/sol-1
+        .mockResolvedValueOnce(solicitudCreada); // PATCH /publicar
+      useSolicitudesStore.setState({ solicitudes: [borrador], loading: false });
+
+      render(<SolicitudForm onClose={() => {}} solicitud={borrador} />);
+      fireEvent.click(screen.getByRole("button", { name: /publicar solicitud/i }));
+
+      await waitFor(() => expect(mockedApiFetch).toHaveBeenCalledTimes(2));
+      expect(mockedApiFetch).toHaveBeenNthCalledWith(
+        1,
+        "/solicitudes/sol-1",
+        expect.objectContaining({
+          method: "PATCH",
+          body: {
+            tipo: "plomeria",
+            descripcion: "Reparar tubería con fuga en la cocina",
+            presupuesto: 200000,
+            ubicacion: "Barrio Manga, Cra 21 #29-45",
+          },
+        }),
+      );
+      expect(mockedApiFetch).toHaveBeenNthCalledWith(
+        2,
+        "/solicitudes/sol-1/publicar",
+        expect.objectContaining({ method: "PATCH" }),
+      );
+    });
+
+    it("Guardar borrador solo actualiza, sin publicar", async () => {
+      mockedApiFetch.mockResolvedValueOnce(borrador);
+      useSolicitudesStore.setState({ solicitudes: [borrador], loading: false });
+
+      render(<SolicitudForm onClose={() => {}} solicitud={borrador} />);
+      fireEvent.click(screen.getByRole("button", { name: /guardar borrador/i }));
+
+      await waitFor(() => expect(mockedApiFetch).toHaveBeenCalledTimes(1));
+      expect(mockedApiFetch).toHaveBeenCalledWith(
+        "/solicitudes/sol-1",
+        expect.objectContaining({ method: "PATCH" }),
+      );
+    });
+
+    it("una solicitud publicada solo ofrece guardar cambios (no vuelve a borrador ni republica)", async () => {
+      mockedApiFetch.mockResolvedValueOnce(solicitudCreada);
+      useSolicitudesStore.setState({ solicitudes: [solicitudCreada], loading: false });
+
+      render(<SolicitudForm onClose={() => {}} solicitud={solicitudCreada} />);
+      expect(screen.queryByRole("button", { name: /guardar borrador/i })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /guardar cambios/i }));
+
+      await waitFor(() => expect(mockedApiFetch).toHaveBeenCalledTimes(1));
+      expect(mockedApiFetch).toHaveBeenCalledWith(
+        "/solicitudes/sol-1",
+        expect.objectContaining({ method: "PATCH" }),
+      );
+    });
+
+    it("sin solicitud (crear) usa POST", async () => {
+      mockedApiFetch.mockResolvedValueOnce(solicitudCreada);
+      render(<SolicitudForm onClose={() => {}} />);
+      llenarFormulario();
+      fireEvent.click(screen.getByRole("button", { name: /guardar borrador/i }));
+      await waitFor(() => expect(mockedApiFetch).toHaveBeenCalledTimes(1));
+      expect(mockedApiFetch).toHaveBeenCalledWith(
+        "/solicitudes",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+  });
 });

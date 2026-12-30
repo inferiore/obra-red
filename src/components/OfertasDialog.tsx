@@ -162,8 +162,15 @@ export const OfertasDialog = ({ solicitud, open, onOpenChange, onAceptar }: Prop
   const [verCarnet, setVerCarnet] = useState(false);
 
   useEffect(() => {
-    if (solicitud && open) fetchBySolicitud(solicitud.id);
-  }, [solicitud, open, fetchBySolicitud]);
+    if (!solicitud || !open) return;
+    fetchBySolicitud(solicitud.id).catch(() =>
+      toast({
+        title: "No se pudieron cargar las ofertas",
+        description: "Esta solicitud ya no está disponible.",
+        variant: "destructive",
+      })
+    );
+  }, [solicitud, open, fetchBySolicitud, toast]);
 
   const ofertasOrdenadas = useMemo(() => {
     if (!solicitud) return [];

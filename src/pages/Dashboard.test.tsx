@@ -319,3 +319,116 @@ describe("Dashboard - abandonar trabajo (trabajador asignado)", () => {
     expect(screen.queryByText("Trabajo ajeno cancelado")).not.toBeInTheDocument();
   });
 });
+
+describe("Dashboard - edición de solicitudes (cliente)", () => {
+  const borrador: Solicitud = {
+    ...solicitudPublicadaSinAsignar,
+    id: "sol-borrador-1",
+    estado: "borrador",
+  };
+  const oferta = {
+    id: "of-1",
+    solicitudId: "sol-publicada-1",
+    trabajadorUsername: "trabajador1",
+    estado: "pendiente",
+  } as unknown as NonNullable<Solicitud["ofertas"]>[number];
+
+  beforeEach(() => {
+    mockedApiFetch.mockReset();
+    loguear("cliente", "cliente1");
+    useNotificacionesStore.setState({ items: [], noLeidas: 0 });
+    useSolicitudesStore.setState({ solicitudes: [], loading: false, motivosCancelacion: null });
+  });
+
+  it("muestra Actualizar en borrador y en publicado sin ofertas", async () => {
+    mockApi([borrador, solicitudPublicadaSinAsignar]);
+    renderDashboard();
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: /^actualizar$/i })).toHaveLength(2)
+    );
+  });
+
+  it("oculta Actualizar en publicado con ofertas y en ejecucion", async () => {
+    const conOfertas = { ...solicitudPublicadaSinAsignar, ofertas: [oferta] };
+    const ejec: Solicitud = {
+      ...solicitudPublicadaSinAsignar,
+      id: "sol-ejec-x",
+      estado: "ejecucion",
+      trabajadorAsignado: "trabajador1",
+    };
+    mockApi([conOfertas, ejec]);
+    renderDashboard();
+    await screen.findAllByRole("button", { name: /ver más información/i });
+    expect(screen.queryByRole("button", { name: /^actualizar$/i })).toBeNull();
+  });
+
+  it("tras editar, Nueva solicitud abre un formulario vacío (crear, no editar)", async () => {
+    mockApi([borrador]);
+    renderDashboard();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^actualizar$/i }));
+    expect(await screen.findByText("Editar solicitud")).toBeInTheDocument();
+    expect(screen.getByLabelText("Descripción *")).toHaveValue(borrador.descripcion);
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByText("Editar solicitud")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: /nueva solicitud/i }));
+    expect(await screen.findByText("Nueva solicitud", { selector: "h2" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Descripción *")).toHaveValue("");
+  });
+});
+
+describe("Dashboard - trabajador: disponibles e historial de solo lectura", () => {
+  const base = solicitudPublicadaSinAsignar;
+  const ofertaPropia = (solicitudId: string, estado: string) =>
+    ({
+      id: `of-${solicitudId}`,
+      solicitudId,
+      trabajadorUsername: "trabajador1",
+      estado,
+    }) as unknown as NonNullable<Solicitud["ofertas"]>[number];
+
+  const disponible: Solicitud = { ...base, id: "s-disp", descripcion: "Trabajo disponible" };
+  const conOfertaPendiente: Solicitud = {
+    ...base,
+    id: "s-pend",
+    descripcion: "Ya ofertada pendiente",
+    ofertas: [ofertaPropia("s-pend", "pendiente")],
+  };
+  const historialFinalizado: Solicitud = {
+    ...base,
+    id: "s-hist",
+    descripcion: "Ofertada y rechazada",
+    estado: "finalizado",
+    trabajadorAsignado: "otro",
+    ofertas: [ofertaPropia("s-hist", "rechazada")],
+  };
+
+  beforeEach(() => {
+    mockedApiFetch.mockReset();
+    loguear("trabajador", "trabajador1");
+    useNotificacionesStore.setState({ items: [], noLeidas: 0 });
+    useSolicitudesStore.setState({ solicitudes: [], loading: false, motivosCancelacion: null });
+    mockApi([disponible, conOfertaPendiente, historialFinalizado]);
+  });
+
+  it("disponibles excluye las ya ofertadas y las de historial, sin duplicar", async () => {
+    renderDashboard();
+    expect(await screen.findByText("Trabajo disponible", { selector: "p" })).toBeInTheDocument();
+    expect(screen.queryByText("Ya ofertada pendiente", { selector: "p" })).toBeNull();
+    expect(screen.queryByText("Ofertada y rechazada", { selector: "p" })).toBeNull();
+  });
+
+  it("la pestaña Historial muestra solo lectura, sin acciones ni abandonar", async () => {
+    renderDashboard();
+    await screen.findByText("Trabajo disponible", { selector: "p" });
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /historial de ofertas/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /historial de ofertas/i }));
+
+    expect(await screen.findByText("Ofertada y rechazada", { selector: "p" })).toBeInTheDocument();
+    expect(screen.getByText("Ya ofertada pendiente", { selector: "p" })).toBeInTheDocument();
+    expect(screen.queryByText("Trabajo disponible", { selector: "p" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /abandonar|subir evidencias|ver carnet/i })).toBeNull();
+  });
+});

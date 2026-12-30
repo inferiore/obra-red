@@ -22,6 +22,11 @@ import { OfertaEnriquecida, OfertasService } from '../ofertas/ofertas.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { UsersService } from '../users/users.service';
 import { PagosService } from '../pagos/pagos.service';
+import {
+  filtrarOfertasPara,
+  puedeVerSolicitud,
+  recortarDatosCliente,
+} from './visibilidad-solicitudes';
 
 export type SolicitudConOfertas = Solicitud & { ofertas: OfertaEnriquecida[] };
 
@@ -96,38 +101,42 @@ export class SolicitudesService {
   async findAll(user: JwtPayload): Promise<SolicitudConOfertas[]> {
     // El listado no trae evidencias ni fotos (pueden pesar varios MB en base64
     // por solicitud) — esas solo se piden al abrir el detalle de una en concreto.
-    const todas = await this.repo.find({
-      order: { createdAt: 'DESC' },
-      select: [
-        'id',
-        'clienteUsername',
-        'clienteNombre',
-        'tipo',
-        'descripcion',
-        'presupuesto',
-        'ubicacion',
-        'estado',
-        'trabajadorAsignado',
-        'correcciones',
-        'correccionesCount',
-        'canceladaPor',
-        'canceladaRol',
-        'canceladaAt',
-        'motivoCancelacion',
-        'motivoCancelacionDetalle',
-        'createdAt',
-      ],
-    });
-    // Una solicitud cancelada solo la ven sus partes y el admin: para los
-    // demás trabajadores no es un trabajo disponible ni les incumbe.
-    const solicitudes = todas.filter(
-      (s) =>
-        !(
-          s.estado === 'cancelado' &&
-          user.role === 'trabajador' &&
-          s.trabajadorAsignado !== user.username
-        ),
-    );
+    // El filtro por rol va en la consulta (no en memoria); el QueryBuilder de
+    // entidad excluye las solicitudes con soft delete.
+    const qb = this.repo
+      .createQueryBuilder('s')
+      .select([
+        's.id',
+        's.clienteUsername',
+        's.clienteNombre',
+        's.tipo',
+        's.descripcion',
+        's.presupuesto',
+        's.ubicacion',
+        's.estado',
+        's.trabajadorAsignado',
+        's.correcciones',
+        's.correccionesCount',
+        's.canceladaPor',
+        's.canceladaRol',
+        's.canceladaAt',
+        's.motivoCancelacion',
+        's.motivoCancelacionDetalle',
+        's.createdAt',
+      ])
+      .orderBy('s.createdAt', 'DESC');
+    if (user.role === 'cliente') {
+      qb.where('s.clienteUsername = :username', { username: user.username });
+    } else if (user.role === 'trabajador') {
+      qb.where(
+        `(s.estado = 'publicado' OR s.trabajadorAsignado = :username OR s.id IN ` +
+          `(SELECT o.solicitudId FROM ofertas o WHERE o.trabajadorUsername = :username))`,
+        { username: user.username },
+      );
+    } else if (user.role !== 'admin') {
+      return [];
+    }
+    const solicitudes = await qb.getMany();
     // Ofertas `abandonada` y marca `abandonoPrevio`: solo para el admin y el
     // cliente dueño de cada solicitud.
     const privilegiadas = new Set(
@@ -144,8 +153,8 @@ export class SolicitudesService {
       privilegiadas,
     );
     return solicitudes.map((s) => ({
-      ...s,
-      ofertas: ofertasPorSolicitud.get(s.id) ?? [],
+      ...recortarDatosCliente(user, s),
+      ofertas: filtrarOfertasPara(user, s, ofertasPorSolicitud.get(s.id) ?? []),
     }));
   }
 
@@ -158,6 +167,33 @@ export class SolicitudesService {
     const solicitud = await this.repo.findOne({ where: { id } });
     if (!solicitud) throw new NotFoundException('Solicitud no encontrada');
     return solicitud;
+  }
+
+  // Lectura de detalle para un usuario concreto: 404 si no puede verla
+  // (indistinguible de "no existe"), datos del cliente recortados para un
+  // trabajador no asignado y SIN `codigoVerificacion` para nadie (ese código
+  // solo sale por GET /:id/codigo-verificacion).
+  async findOneVisible(
+    id: string,
+    user: JwtPayload,
+  ): Promise<Omit<Solicitud, 'codigoVerificacion'>> {
+    const solicitud = await this.repo.findOne({ where: { id } });
+    if (!solicitud) throw new NotFoundException('Solicitud no encontrada');
+    const requiereOferta =
+      user.role === 'trabajador' &&
+      solicitud.estado !== 'publicado' &&
+      solicitud.trabajadorAsignado !== user.username;
+    const tieneOferta = requiereOferta
+      ? await this.ofertasService.tieneOfertaDe(id, user.username)
+      : false;
+    if (!puedeVerSolicitud(user, solicitud, tieneOferta)) {
+      throw new NotFoundException('Solicitud no encontrada');
+    }
+    const { codigoVerificacion: _codigo, ...resto } = recortarDatosCliente(
+      user,
+      solicitud,
+    );
+    return resto;
   }
 
   async obtenerCodigoVerificacion(
@@ -254,13 +290,50 @@ export class SolicitudesService {
     await this.pagosService.marcarEstado(pago.id, 'liberado');
   }
 
-  async actualizar(id: string, dto: UpdateSolicitudDto): Promise<Solicitud> {
+  // Edición de contenido (spec 2026-12-30-edicion-solicitudes): cliente dueño o
+  // admin; solo `borrador` o `publicado` sin ofertas. No toca `estado` ni `id`.
+  async actualizar(
+    id: string,
+    dto: UpdateSolicitudDto,
+    user: JwtPayload,
+  ): Promise<Solicitud> {
     const solicitud = await this.findOne(id);
+    if (user.role !== 'admin' && !(user.role === 'cliente' && solicitud.clienteUsername === user.username)) {
+      throw new ForbiddenException('No puedes editar esta solicitud');
+    }
     if (solicitud.estado === 'cancelado') {
       throw new ConflictException('Esta solicitud fue cancelada y es de solo lectura');
     }
-    const merge = this.repo.merge(solicitud, dto);
-    return this.repo.save(merge);
+    if (solicitud.estado !== 'borrador' && solicitud.estado !== 'publicado') {
+      throw new ConflictException(
+        'Solo se pueden editar solicitudes en borrador o publicadas',
+      );
+    }
+    if (
+      solicitud.estado === 'publicado' &&
+      (await this.ofertasService.contarPorSolicitud(id)) > 0
+    ) {
+      throw new ConflictException(
+        'Esta solicitud ya recibió ofertas y no se puede editar',
+      );
+    }
+    if (dto.tipo !== undefined) solicitud.tipo = dto.tipo;
+    if (dto.descripcion !== undefined) solicitud.descripcion = dto.descripcion;
+    if (dto.presupuesto !== undefined) solicitud.presupuesto = dto.presupuesto;
+    if (dto.ubicacion !== undefined) solicitud.ubicacion = dto.ubicacion;
+    const guardada = await this.repo.save(solicitud);
+    if (user.role === 'admin') {
+      await this.notificar(
+        solicitud.clienteUsername,
+        'solicitud_editada_admin',
+        'Un administrador editó tu solicitud',
+        solicitud.id,
+      );
+    }
+    // El código solo sale por GET /:id/codigo-verificacion.
+    const respuesta: Solicitud = { ...guardada };
+    delete respuesta.codigoVerificacion;
+    return respuesta;
   }
 
   // Borrado físico: solo `borrador` o `publicado` SIN ofertas, por el cliente

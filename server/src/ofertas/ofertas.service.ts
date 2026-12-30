@@ -17,6 +17,7 @@ import {
   calcularTarifaServicio,
   leerPorcentajeTarifa,
 } from '../pagos/tarifa-servicio.util';
+import { filtrarOfertasPara, puedeVerSolicitud } from '../solicitudes/visibilidad-solicitudes';
 import { generarCodigoVerificacion } from '../solicitudes/verificacion-codigo.util';
 
 export interface OfertaEnriquecida {
@@ -119,11 +120,17 @@ export class OfertasService {
   ): Promise<OfertaEnriquecida[]> {
     // findOne excluye solicitudes soft-deleted: para ellas no hay ofertas visibles.
     const solicitud = await this.solicitudesRepo.findOne({ where: { id: solicitudId } });
-    if (!solicitud) return [];
-    const ofertas = await this.ofertasRepo.find({
+    if (!solicitud) throw new NotFoundException('Solicitud no encontrada');
+    const todas = await this.ofertasRepo.find({
       where: { solicitudId },
       order: { createdAt: 'ASC' },
     });
+    // "Tiene oferta" se evalúa sobre todas las filas, de cualquier estado.
+    const tieneOferta = todas.some((o) => o.trabajadorUsername === lector.username);
+    if (!puedeVerSolicitud(lector, solicitud, tieneOferta)) {
+      throw new NotFoundException('Solicitud no encontrada');
+    }
+    const ofertas = filtrarOfertasPara(lector, solicitud, todas);
     const privilegiado =
       lector.role === 'admin' ||
       (lector.role === 'cliente' && solicitud.clienteUsername === lector.username);
@@ -275,6 +282,10 @@ export class OfertasService {
 
   // Cualquier oferta, de cualquier estado (incluidas las expiradas): decide si
   // cancelar una solicitud publicada es borrado físico o soft delete.
+  async tieneOfertaDe(solicitudId: string, trabajadorUsername: string): Promise<boolean> {
+    return (await this.ofertasRepo.count({ where: { solicitudId, trabajadorUsername } })) > 0;
+  }
+
   async contarPorSolicitud(solicitudId: string): Promise<number> {
     return this.ofertasRepo.count({ where: { solicitudId } });
   }
