@@ -134,3 +134,12 @@
     opacity: 0;
   }
 }
+
+/* Checkout embebido de Bold (BotonPagoBoldDialog): boldPaymentButton.js monta
+   su iframe directo en <body>, fuera del Dialog de Radix. Con el Dialog modal
+   abierto, Radix pone `pointer-events: none` en <body> y el iframe lo hereda:
+   se ve pero no recibe clics ("Volver a la tienda", formulario de tarjeta). */
+bold-embedded-checkout,
+iframe[src*="checkout.bold.co"] {
+  pointer-events: auto;
+}
