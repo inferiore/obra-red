@@ -6,6 +6,7 @@ const fetchPorResolverMock = vi.fn();
 const resolverManualMock = vi.fn();
 const fetchPorConciliarMock = vi.fn();
 const conciliarMock = vi.fn();
+const obtenerDatosBoldMock = vi.fn();
 
 vi.mock("@/store/pagosStore", () => ({
   usePagosStore: (selector: (s: unknown) => unknown) =>
@@ -14,6 +15,7 @@ vi.mock("@/store/pagosStore", () => ({
       resolverManual: resolverManualMock,
       fetchPorConciliar: fetchPorConciliarMock,
       conciliar: conciliarMock,
+      obtenerDatosBold: obtenerDatosBoldMock,
     }),
 }));
 
@@ -246,5 +248,75 @@ describe("AdminPagos", () => {
       );
       await waitFor(() => expect(fetchPorConciliarMock).toHaveBeenCalledTimes(2));
     });
+  });
+});
+
+describe("AdminPagos — Obtener datos de Bold", () => {
+  const datosBold = (overrides = {}) => ({
+    pagoId: "pago-1",
+    encontrado: true,
+    referencia: "orden-abc",
+    estadoBold: "APPROVED",
+    sugerencia: "aprobado",
+    montoEsperado: 189000,
+    montoBold: 189000,
+    montoCoincide: true,
+    metodoPago: "PSE",
+    fecha: "2026-12-31 17:32:50-05:00",
+    transaccionId: "T_DFQ",
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    fetchPorResolverMock.mockReset();
+    fetchPorResolverMock.mockResolvedValue([pago()]);
+    fetchPorConciliarMock.mockReset();
+    fetchPorConciliarMock.mockResolvedValue([]);
+    resolverManualMock.mockReset();
+    obtenerDatosBoldMock.mockReset();
+  });
+
+  it("muestra lo que reporta Bold, resalta la acción sugerida y no resuelve nada", async () => {
+    obtenerDatosBoldMock.mockResolvedValue(datosBold());
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Obtener datos de Bold/ }));
+
+    expect(await screen.findByText("Aprobado")).toBeInTheDocument();
+    expect(obtenerDatosBoldMock).toHaveBeenCalledWith("pago-1");
+    expect(screen.getByText(/coincide/)).toBeInTheDocument();
+    expect(screen.getByText("Método: PSE")).toBeInTheDocument();
+    expect(screen.getByText("Transacción: T_DFQ")).toBeInTheDocument();
+    expect(screen.getByText("Sugerencia: marcar aprobado")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Marcar aprobado" }).className).toMatch(/ring-green-600/);
+    expect(screen.getByRole("button", { name: "Marcar rechazado" }).className).not.toMatch(/ring-destructive/);
+    expect(resolverManualMock).not.toHaveBeenCalled();
+  });
+
+  it("avisa si el monto de Bold no coincide", async () => {
+    obtenerDatosBoldMock.mockResolvedValue(
+      datosBold({ estadoBold: "REJECTED", sugerencia: "rechazado", montoBold: 1000, montoCoincide: false }),
+    );
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Obtener datos de Bold/ }));
+
+    expect(await screen.findByText(/≠ esperado/)).toBeInTheDocument();
+    expect(screen.getByText("Sugerencia: marcar rechazado")).toBeInTheDocument();
+  });
+
+  it("sin transacción en Bold lo explica", async () => {
+    obtenerDatosBoldMock.mockResolvedValue(
+      datosBold({ encontrado: false, estadoBold: null, sugerencia: null }),
+    );
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Obtener datos de Bold/ }));
+    expect(await screen.findByText(/no tiene transacción para esta orden/)).toBeInTheDocument();
+  });
+
+  it("si la consulta falla muestra el mensaje del backend", async () => {
+    obtenerDatosBoldMock.mockRejectedValue(new FakeApiError(502, "No se pudo consultar a Bold."));
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Obtener datos de Bold/ }));
+    expect(await screen.findByText("No se pudo consultar a Bold.")).toBeInTheDocument();
   });
 });

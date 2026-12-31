@@ -80,4 +80,60 @@ describe('BotonPagoAdapter', () => {
       expect(adapter.verificarFirmaWebhook(rawBody, firmaConOtraLlave)).toBe(false);
     });
   });
+  describe('consultarTransaccion', () => {
+    const originalFetch = global.fetch;
+    afterEach(() => {
+      global.fetch = originalFetch;
+    });
+
+    const mockFetch = (status: number, body: unknown) => {
+      const fetchMock = jest.fn().mockResolvedValue({
+        status,
+        ok: status >= 200 && status < 300,
+        json: () => Promise.resolve(body),
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+      return fetchMock;
+    };
+
+    it('consulta payment-voucher con la llave de identidad y mapea la respuesta', async () => {
+      const fetchMock = mockFetch(200, {
+        payment_status: 'APPROVED',
+        total: 262600,
+        payment_method: 'PSE',
+        transaction_date: '2026-12-31 17:32:50-05:00',
+        transaction_id: 'T_1',
+        reference_id: 'orden-1',
+        payer_email: 'no-se-expone@ejemplo.com',
+      });
+
+      const tx = await adapter.consultarTransaccion('orden-1');
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://payments.api.bold.co/v2/payment-voucher/orden-1',
+        { headers: { Authorization: `x-api-key ${identityKey}` } },
+      );
+      expect(tx).toEqual({
+        estado: 'APPROVED',
+        monto: 262600,
+        metodoPago: 'PSE',
+        fecha: '2026-12-31 17:32:50-05:00',
+        transaccionId: 'T_1',
+        referencia: 'orden-1',
+      });
+      expect(JSON.stringify(tx)).not.toContain('no-se-expone');
+    });
+
+    it('404 o NO_TRANSACTION_FOUND -> null', async () => {
+      mockFetch(404, {});
+      expect(await adapter.consultarTransaccion('x')).toBeNull();
+      mockFetch(200, { payment_status: 'NO_TRANSACTION_FOUND' });
+      expect(await adapter.consultarTransaccion('x')).toBeNull();
+    });
+
+    it('otro error HTTP lanza', async () => {
+      mockFetch(401, {});
+      await expect(adapter.consultarTransaccion('x')).rejects.toThrow('401');
+    });
+  });
 });

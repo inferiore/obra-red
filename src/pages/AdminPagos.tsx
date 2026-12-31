@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ConciliarPagoDialog } from "@/components/ConciliarPagoDialog";
+import { ConsultaBoldPago } from "@/components/ConsultaBoldPago";
 import { COBRO_LABELS, etiquetaOrigen, lineasContexto } from "@/lib/conciliacion";
 import { useEventoRealtime } from "@/hooks/useRealtime";
 import { useToast } from "@/hooks/use-toast";
@@ -75,6 +76,9 @@ const AdminPagos = () => {
   const [porConciliar, setPorConciliar] = useState<PagoPorConciliar[]>([]);
   const [cargandoConciliar, setCargandoConciliar] = useState(true);
   const [conciliando, setConciliando] = useState<PagoPorConciliar | null>(null);
+  // Sugerencia de Bold por pago (botón "Obtener datos de Bold"): solo resalta
+  // la acción que coincide, nunca la aplica.
+  const [sugerencias, setSugerencias] = useState<Record<string, ResultadoManual | null>>({});
 
   const cargar = useCallback(async () => {
     try {
@@ -248,10 +252,11 @@ const AdminPagos = () => {
                           Ver solicitud
                         </Link>
                       </td>
-                      <td className="p-3">
+                      <td className="p-3 space-y-2">
                         <div className="flex gap-2">
                           <Button
                             size="sm"
+                            className={sugerencias[p.id] === "aprobado" ? "ring-2 ring-green-600 ring-offset-2" : undefined}
                             onClick={() => setPendiente({ pago: p, resultado: "aprobado" })}
                           >
                             Marcar aprobado
@@ -259,11 +264,16 @@ const AdminPagos = () => {
                           <Button
                             size="sm"
                             variant="outline"
+                            className={sugerencias[p.id] === "rechazado" ? "ring-2 ring-destructive ring-offset-2" : undefined}
                             onClick={() => setPendiente({ pago: p, resultado: "rechazado" })}
                           >
                             Marcar rechazado
                           </Button>
                         </div>
+                        <ConsultaBoldPago
+                          pagoId={p.id}
+                          onDatos={(d) => setSugerencias((prev) => ({ ...prev, [p.id]: d.sugerencia }))}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -351,10 +361,11 @@ const AdminPagos = () => {
                               </Link>
                             )}
                           </td>
-                          <td className="p-3">
+                          <td className="p-3 space-y-2">
                             <Button size="sm" onClick={() => setConciliando(p)}>
                               Registrar conciliación
                             </Button>
+                            <ConsultaBoldPago pagoId={p.id} />
                           </td>
                         </tr>
                       ))}

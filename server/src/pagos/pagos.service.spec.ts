@@ -1,4 +1,5 @@
 import {
+  BadGatewayException,
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -41,6 +42,7 @@ describe('PagosService', () => {
   let botonPagoAdapter: {
     prepararDatosBoton: jest.Mock;
     verificarFirmaWebhook: jest.Mock;
+    consultarTransaccion: jest.Mock;
   };
   let ofertasService: { aceptar: jest.Mock };
   let notificacionesService: { crear: jest.Mock; notificarAdmins: jest.Mock };
@@ -75,6 +77,7 @@ describe('PagosService', () => {
         .fn()
         .mockReturnValue({ apiKey: 'api-key-boton', integritySignature: 'firma-integridad' }),
       verificarFirmaWebhook: jest.fn().mockReturnValue(false),
+      consultarTransaccion: jest.fn(),
     };
     ofertasService = { aceptar: jest.fn().mockResolvedValue(undefined) };
     notificacionesService = {
@@ -2048,6 +2051,99 @@ describe('PagosService', () => {
 
       expect(ok).toBe(true);
       expect(realtime.emitirA).not.toHaveBeenCalled();
+    });
+  });
+  describe('obtenerDatosBold', () => {
+    const pagoBoton = {
+      id: 'pago-b',
+      metodo: 'boton',
+      ordenId: 'orden-1',
+      monto: 262600,
+      estado: 'sin_confirmar',
+    };
+    const tx = (extra: Record<string, unknown>) => ({
+      estado: 'APPROVED',
+      monto: 262600,
+      metodoPago: 'PSE',
+      fecha: '2026-12-31 17:32:50-05:00',
+      transaccionId: 'T_1',
+      referencia: 'orden-1',
+      ...extra,
+    });
+
+    it('404 si el pago no existe', async () => {
+      pagosRepo.findOne.mockResolvedValue(null);
+      await expect(service.obtenerDatosBold('x')).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('Botón APPROVED: sugiere aprobado, compara monto y no modifica nada', async () => {
+      pagosRepo.findOne.mockResolvedValue(pagoBoton);
+      botonPagoAdapter.consultarTransaccion.mockResolvedValue(tx({}));
+
+      const datos = await service.obtenerDatosBold('pago-b');
+
+      expect(botonPagoAdapter.consultarTransaccion).toHaveBeenCalledWith('orden-1');
+      expect(datos).toMatchObject({
+        encontrado: true,
+        estadoBold: 'APPROVED',
+        sugerencia: 'aprobado',
+        montoEsperado: 262600,
+        montoCoincide: true,
+        metodoPago: 'PSE',
+        transaccionId: 'T_1',
+      });
+      expect(pagosRepo.update).not.toHaveBeenCalled();
+      expect(pagosRepo.save).not.toHaveBeenCalled();
+      expect(ofertasService.aceptar).not.toHaveBeenCalled();
+    });
+
+    it('Botón REJECTED sugiere rechazado y marca monto distinto', async () => {
+      pagosRepo.findOne.mockResolvedValue(pagoBoton);
+      botonPagoAdapter.consultarTransaccion.mockResolvedValue(
+        tx({ estado: 'REJECTED', monto: 1000 }),
+      );
+      const datos = await service.obtenerDatosBold('pago-b');
+      expect(datos.sugerencia).toBe('rechazado');
+      expect(datos.montoCoincide).toBe(false);
+    });
+
+    it('PROCESSING no sugiere nada', async () => {
+      pagosRepo.findOne.mockResolvedValue(pagoBoton);
+      botonPagoAdapter.consultarTransaccion.mockResolvedValue(tx({ estado: 'PROCESSING' }));
+      expect((await service.obtenerDatosBold('pago-b')).sugerencia).toBeNull();
+    });
+
+    it('Botón sin transacción en Bold: encontrado=false, sin sugerencia', async () => {
+      pagosRepo.findOne.mockResolvedValue(pagoBoton);
+      botonPagoAdapter.consultarTransaccion.mockResolvedValue(null);
+      const datos = await service.obtenerDatosBold('pago-b');
+      expect(datos).toMatchObject({ encontrado: false, sugerencia: null, referencia: 'orden-1' });
+    });
+
+    it('si Bold falla responde 502', async () => {
+      pagosRepo.findOne.mockResolvedValue(pagoBoton);
+      botonPagoAdapter.consultarTransaccion.mockRejectedValue(new Error('500'));
+      await expect(service.obtenerDatosBold('pago-b')).rejects.toBeInstanceOf(
+        BadGatewayException,
+      );
+    });
+
+    it('pago por API usa consultarEstado con boldReferenceId', async () => {
+      pagosRepo.findOne.mockResolvedValue({
+        id: 'pago-a',
+        metodo: 'api_pagos_en_linea',
+        boldReferenceId: 'ref_9',
+        monto: 5000,
+      });
+      paymentProvider.consultarEstado.mockResolvedValue('APPROVED');
+      const datos = await service.obtenerDatosBold('pago-a');
+      expect(paymentProvider.consultarEstado).toHaveBeenCalledWith('ref_9');
+      expect(datos.sugerencia).toBe('aprobado');
+    });
+
+    it('409 si el pago no tiene referencia en Bold', async () => {
+      pagosRepo.findOne.mockResolvedValue({ id: 'p', metodo: 'api_pagos_en_linea', monto: 1 });
+      await expect(service.obtenerDatosBold('p')).rejects.toBeInstanceOf(ConflictException);
     });
   });
 });

@@ -66,6 +66,15 @@ export class PagosController {
     return this.pagosService.desgloseAdminPorSolicitud(solicitudId);
   }
 
+  // Solo lectura: consulta a Bold por la referencia del pago y sugiere el
+  // desenlace; no cambia nada (el admin decide con resolver-manual/conciliar).
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Get(':id/bold')
+  obtenerDatosBold(@Param('id') id: string) {
+    return this.pagosService.obtenerDatosBold(id);
+  }
+
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin')
   @Patch(':id/resolver-manual')

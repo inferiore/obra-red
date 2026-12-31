@@ -1,4 +1,5 @@
 import {
+  BadGatewayException,
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -128,6 +129,33 @@ export function derivarCobroConfirmado(pago: Pago): CobroConfirmado {
 }
 
 const formatoCop = (n: number) => `$${n.toLocaleString('es-CO')}`;
+
+// Respuesta de GET /pagos/:id/bold (solo lectura, admin).
+export interface DatosBoldPago {
+  pagoId: string;
+  encontrado: boolean;
+  referencia: string;
+  estadoBold: string | null;
+  // Qué resolución coincide con lo que dice Bold; null = aún no hay desenlace.
+  sugerencia: 'aprobado' | 'rechazado' | null;
+  montoEsperado: number;
+  montoBold: number | null;
+  montoCoincide: boolean | null;
+  metodoPago: string | null;
+  fecha: string | null;
+  transaccionId: string | null;
+}
+
+// Estados de Bold (Botón: payment_status; API: status). En proceso / sin
+// transacción no sugieren nada: el admin debe esperar.
+export function sugerenciaDesdeEstadoBold(
+  estado: string | null | undefined,
+): 'aprobado' | 'rechazado' | null {
+  const e = (estado ?? '').toUpperCase();
+  if (e === 'APPROVED') return 'aprobado';
+  if (['REJECTED', 'FAILED', 'VOIDED'].includes(e)) return 'rechazado';
+  return null;
+}
 
 export interface OpcionesMarcarConciliacion {
   // Estados desde los que se acepta el cambio (UPDATE condicional).
@@ -1029,6 +1057,70 @@ export class PagosService {
     });
     if (!gano) throw noResoluble;
     return actualizado;
+  }
+
+  // Botón "Obtener datos de Bold" de /admin/pagos: solo lectura. Consulta a
+  // Bold por la referencia del pago y sugiere el desenlace, pero nunca lo
+  // aplica — el admin decide con resolver-manual / conciliar.
+  async obtenerDatosBold(pagoId: string): Promise<DatosBoldPago> {
+    const pago = await this.pagosRepo.findOne({ where: { id: pagoId } });
+    if (!pago) throw new NotFoundException('Pago no encontrado');
+
+    const consultar = async <T>(fn: () => Promise<T>): Promise<T> => {
+      try {
+        return await fn();
+      } catch (err) {
+        this.logger.error(`Consulta a Bold del pago ${pago.id} falló: ${(err as Error).message}`);
+        throw new BadGatewayException(
+          'No se pudo consultar a Bold. Intenta de nuevo en un momento.',
+        );
+      }
+    };
+    const vacio = {
+      pagoId: pago.id,
+      montoEsperado: pago.monto,
+      encontrado: false,
+      estadoBold: null,
+      sugerencia: null,
+      montoBold: null,
+      montoCoincide: null,
+      metodoPago: null,
+      fecha: null,
+      transaccionId: null,
+    };
+
+    if (pago.metodo === 'boton' && pago.ordenId) {
+      const ordenId = pago.ordenId;
+      const tx = await consultar(() => this.botonPagoAdapter.consultarTransaccion(ordenId));
+      if (!tx) return { ...vacio, referencia: ordenId };
+      return {
+        ...vacio,
+        encontrado: true,
+        referencia: tx.referencia,
+        estadoBold: tx.estado,
+        sugerencia: sugerenciaDesdeEstadoBold(tx.estado),
+        montoBold: tx.monto,
+        montoCoincide: tx.monto === null ? null : tx.monto === pago.monto,
+        metodoPago: tx.metodoPago,
+        fecha: tx.fecha,
+        transaccionId: tx.transaccionId,
+      };
+    }
+
+    if (pago.boldReferenceId) {
+      const ref = pago.boldReferenceId;
+      const estado = await consultar(() => this.paymentProvider.consultarEstado(ref));
+      return {
+        ...vacio,
+        encontrado: true,
+        referencia: ref,
+        estadoBold: estado ?? null,
+        sugerencia: sugerenciaDesdeEstadoBold(estado),
+        transaccionId: ref,
+      };
+    }
+
+    throw new ConflictException('Este pago no tiene referencia en Bold para consultar');
   }
 
   // Pagos en pendiente_reconciliacion_manual, del más viejo al más nuevo, con

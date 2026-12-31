@@ -147,6 +147,22 @@ export interface DatosBotonPago {
   description: string;
 }
 
+// GET /pagos/:id/bold (admin, solo lectura): lo que Bold reporta del pago y
+// qué resolución coincide. La sugerencia nunca se aplica sola.
+export interface DatosBoldPago {
+  pagoId: string;
+  encontrado: boolean;
+  referencia: string;
+  estadoBold: string | null;
+  sugerencia: ResultadoManual | null;
+  montoEsperado: number;
+  montoBold: number | null;
+  montoCoincide: boolean | null;
+  metodoPago: string | null;
+  fecha: string | null;
+  transaccionId: string | null;
+}
+
 interface PagosState {
   crearIntento: (ofertaId: string, deviceFingerprint: DeviceFingerprint) => Promise<string>;
   ejecutar: (
@@ -164,6 +180,7 @@ interface PagosState {
     pagoId: string,
     resultado: ResultadoManual
   ) => Promise<{ id: string; estado: PagoEstado }>;
+  obtenerDatosBold: (pagoId: string) => Promise<DatosBoldPago>;
 }
 
 const authToken = () => useAuthStore.getState().token;
@@ -230,4 +247,7 @@ export const usePagosStore = create<PagosState>()(() => ({
       body: { resultado },
       token: authToken(),
     }),
+
+  obtenerDatosBold: (pagoId) =>
+    apiFetch<DatosBoldPago>(`/pagos/${pagoId}/bold`, { token: authToken() }),
 }));

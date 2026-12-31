@@ -16,10 +16,28 @@ export interface BotonPagoDatos {
   integritySignature: string;
 }
 
+// Transacción tal como la reporta Bold al consultar por referencia (order-id).
+// payment_status: PROCESSING | PENDING | APPROVED | REJECTED | FAILED |
+// VOIDED | NO_TRANSACTION_FOUND.
+export interface TransaccionBotonBold {
+  estado: string;
+  monto: number | null;
+  metodoPago: string | null;
+  fecha: string | null;
+  transaccionId: string | null;
+  referencia: string;
+}
+
 export interface BotonPagoAdapterInterface {
   prepararDatosBoton(params: { ordenId: string; monto: number }): BotonPagoDatos;
   verificarFirmaWebhook(rawBody: Buffer, signatureHeader: string): boolean;
+  // null si Bold no conoce la referencia (aún no hubo intento de pago).
+  consultarTransaccion(ordenId: string): Promise<TransaccionBotonBold | null>;
 }
+
+const BOLD_PAYMENT_VOUCHER_URL = 'https://payments.api.bold.co/v2/payment-voucher';
+
+const textoONull = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 
 @Injectable()
 export class BotonPagoAdapter implements BotonPagoAdapterInterface {
@@ -62,5 +80,30 @@ export class BotonPagoAdapter implements BotonPagoAdapterInterface {
 
   verificarFirmaWebhook(rawBody: Buffer, signatureHeader: string): boolean {
     return verificarFirmaHmac(rawBody, signatureHeader, this.secretKey());
+  }
+
+  // Consulta activa documentada para Botón de pagos (developers.bold.co →
+  // consulta-de-transacciones): GET /v2/payment-voucher/<order-id> con la
+  // llave de identidad. Bold responde 404 si la referencia no existe.
+  async consultarTransaccion(ordenId: string): Promise<TransaccionBotonBold | null> {
+    const url = `${BOLD_PAYMENT_VOUCHER_URL}/${encodeURIComponent(ordenId)}`;
+    const res = await fetch(url, {
+      headers: { Authorization: `x-api-key ${this.identityKey()}` },
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw new Error(`Bold respondió ${res.status} al consultar la transacción`);
+    }
+    const data = (await res.json()) as Record<string, unknown>;
+    const estado = textoONull(data.payment_status) ?? '';
+    if (estado === 'NO_TRANSACTION_FOUND') return null;
+    return {
+      estado,
+      monto: typeof data.total === 'number' ? data.total : null,
+      metodoPago: textoONull(data.payment_method),
+      fecha: textoONull(data.transaction_date),
+      transaccionId: textoONull(data.transaction_id),
+      referencia: textoONull(data.reference_id) ?? ordenId,
+    };
   }
 }
