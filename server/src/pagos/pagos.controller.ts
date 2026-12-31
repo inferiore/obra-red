@@ -19,6 +19,7 @@ import { PagosService } from './pagos.service';
 import { CrearIntentoDto } from './dto/crear-intento.dto';
 import { EjecutarPagoDto } from './dto/ejecutar-pago.dto';
 import { ResolverManualDto } from './dto/resolver-manual.dto';
+import { ConciliarPagoDto } from './dto/conciliar-pago.dto';
 import { CrearPagoBotonDto } from './dto/crear-pago-boton.dto';
 
 @Controller('pagos')
@@ -53,6 +54,13 @@ export class PagosController {
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin')
+  @Get('admin/por-conciliar')
+  listarPorConciliar() {
+    return this.pagosService.listarPorConciliar();
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
   @Get('admin/por-solicitud/:solicitudId')
   porSolicitud(@Param('solicitudId') solicitudId: string) {
     return this.pagosService.desgloseAdminPorSolicitud(solicitudId);
@@ -67,6 +75,17 @@ export class PagosController {
     @Req() req: { user: JwtPayload },
   ) {
     return this.pagosService.resolverManual(id, dto.resultado, req.user.username);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Patch(':id/conciliar')
+  conciliar(
+    @Param('id') id: string,
+    @Body() dto: ConciliarPagoDto,
+    @Req() req: { user: JwtPayload },
+  ) {
+    return this.pagosService.conciliar(id, dto, req.user.username);
   }
 
   @UseGuards(JwtAuthGuard)

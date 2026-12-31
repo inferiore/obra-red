@@ -46,6 +46,7 @@ describe('SolicitudesService', () => {
     reembolsar: jest.Mock;
     marcarEstado: jest.Mock;
     moverAConciliacionPorCancelacion: jest.Mock;
+    marcarParaConciliacion: jest.Mock;
   };
 
   beforeEach(async () => {
@@ -74,6 +75,7 @@ describe('SolicitudesService', () => {
       reembolsar: jest.fn().mockResolvedValue(undefined),
       marcarEstado: jest.fn().mockResolvedValue(undefined),
       moverAConciliacionPorCancelacion: jest.fn().mockResolvedValue(0),
+      marcarParaConciliacion: jest.fn().mockResolvedValue(true),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -171,6 +173,19 @@ describe('SolicitudesService', () => {
       expect(pagosService.marcarEstado).toHaveBeenCalledWith('pago-1', 'liberado');
       expect(pagosService.reembolsar).not.toHaveBeenCalled();
     });
+
+    it.each(['pendiente_reconciliacion_manual', 'conciliado'])(
+      'no toca un pago en %s al finalizar',
+      async (estado) => {
+        repo.findOne.mockResolvedValue(enRevision());
+        pagosService.findBySolicitud.mockResolvedValue({ id: 'pago-1', solicitudId: id, estado });
+
+        await expect(service.aprobar(id, 'cliente1')).resolves.toMatchObject({
+          estado: 'finalizado',
+        });
+        expect(pagosService.marcarEstado).not.toHaveBeenCalled();
+      },
+    );
 
     it('no falla si no hay ningún pago asociado', async () => {
       repo.findOne.mockResolvedValue(enRevision());
@@ -795,10 +810,12 @@ describe('SolicitudesService', () => {
 
         await service.resolverDisputa(id, 'cliente');
 
-        expect(pagosService.marcarEstado).toHaveBeenCalledWith(
-          'pago-1',
-          'pendiente_reconciliacion_manual',
+        expect(pagosService.marcarParaConciliacion).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'pago-1' }),
+          'disputa_cliente',
+          expect.any(Object),
         );
+        expect(pagosService.marcarEstado).not.toHaveBeenCalled();
         expect(pagosService.reembolsar).not.toHaveBeenCalled();
       });
 
@@ -812,12 +829,39 @@ describe('SolicitudesService', () => {
       it('mitad marca pendiente_reconciliacion_manual sin llamar a reembolsar (Bold no reembolsa parcial)', async () => {
         await service.resolverDisputa(id, 'mitad');
 
-        expect(pagosService.marcarEstado).toHaveBeenCalledWith(
-          'pago-1',
-          'pendiente_reconciliacion_manual',
+        expect(pagosService.marcarParaConciliacion).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'pago-1' }),
+          'disputa_mitad',
+          expect.any(Object),
         );
+        expect(pagosService.marcarEstado).not.toHaveBeenCalled();
         expect(pagosService.reembolsar).not.toHaveBeenCalled();
       });
+
+      it.each(['cliente', 'mitad', 'trabajador'] as const)(
+        '%s no toca un pago en pendiente_reconciliacion_manual ni conciliado',
+        async (resolucion) => {
+          for (const estado of ['pendiente_reconciliacion_manual', 'conciliado']) {
+            pagosService.findBySolicitud.mockResolvedValue({
+              id: 'pago-1',
+              solicitudId: id,
+              estado,
+            });
+            repo.findOne.mockResolvedValue({
+              id,
+              clienteUsername: 'cliente1',
+              trabajadorAsignado: 'trabajador1',
+              estado: 'disputa',
+            });
+
+            await service.resolverDisputa(id, resolucion);
+          }
+
+          expect(pagosService.marcarEstado).not.toHaveBeenCalled();
+          expect(pagosService.marcarParaConciliacion).not.toHaveBeenCalled();
+          expect(pagosService.reembolsar).not.toHaveBeenCalled();
+        },
+      );
 
       it('no falla la resolución de disputa si no hay ningún pago asociado a la solicitud', async () => {
         pagosService.findBySolicitud.mockResolvedValue(null);
@@ -1578,7 +1622,11 @@ describe('SolicitudesService', () => {
         detalle: 'me enfermé',
         evidenciaNota: 'nota del trabajo',
       });
-      expect(pagosService.moverAConciliacionPorCancelacion).toHaveBeenCalledWith(manager, id);
+      expect(pagosService.moverAConciliacionPorCancelacion).toHaveBeenCalledWith(
+        manager,
+        id,
+        'abandono',
+      );
       expect(manager.save).toHaveBeenCalledTimes(1);
     });
 

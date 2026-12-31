@@ -14,7 +14,8 @@ export type PagoEstado =
   | "liberado"
   | "reembolsado"
   | "pendiente_reconciliacion_manual"
-  | "sin_confirmar";
+  | "sin_confirmar"
+  | "conciliado";
 
 export type ResultadoManual = "aprobado" | "rechazado";
 
@@ -35,8 +36,89 @@ export interface PagoPorResolver {
   createdAt: string;
 }
 
+export type OrigenConciliacion =
+  | "disputa_mitad"
+  | "disputa_cliente"
+  | "cancelacion"
+  | "abandono"
+  | "webhook_tras_cancelacion"
+  | "conflicto_webhook"
+  | "fallo_aceptar";
+
+export type ResultadoConciliacion =
+  | "sin_cobro"
+  | "reembolso_total"
+  | "liberado_total"
+  | "repartido";
+
+export type CobroConfirmado = "si" | "no" | "desconocido";
+
+export interface ContextoConciliacion {
+  resolucionDisputa?: string;
+  canceladaPor?: string;
+  canceladaRol?: string;
+  motivoCancelacion?: string;
+  motivoCancelacionDetalle?: string;
+  motivoAbandono?: string;
+  motivoAbandonoDetalle?: string;
+  eventoWebhookTrasCancelacion?: string;
+  conflictoWebhook?: string;
+  resolucionManual?: string;
+  resueltoManualmentePor?: string;
+}
+
+// Fila de GET /pagos/admin/por-conciliar (solo admin).
+export interface PagoPorConciliar {
+  id: string;
+  metodo: "api_pagos_en_linea" | "boton";
+  estado: PagoEstado;
+  monto: number;
+  montoBase: number;
+  tarifaServicio: number;
+  ordenId: string | null;
+  boldReferenceId: string | null;
+  ofertaId: string;
+  solicitudId: string;
+  solicitudEliminada: boolean;
+  clienteUsername: string;
+  trabajadorUsername: string;
+  createdAt: string;
+  updatedAt: string;
+  origenConciliacion: OrigenConciliacion | null;
+  estadoAntesConciliacion: PagoEstado | null;
+  cobroConfirmado: CobroConfirmado;
+  contexto: ContextoConciliacion;
+}
+
+// Body de PATCH /pagos/:id/conciliar.
+export interface ConciliarPagoInput {
+  huboCobro: boolean;
+  montoDevueltoCliente: number;
+  montoPagadoTrabajador: number;
+  montoRetenidoObraRed: number;
+  referencia?: string;
+  nota: string;
+}
+
+// Campos de conciliación que el backend agrega al Pago una vez conciliado.
+export interface DatosConciliacion {
+  resultadoConciliacion?: ResultadoConciliacion | null;
+  conciliadoPor?: string | null;
+  conciliadoEn?: string | null;
+  montoDevueltoCliente?: number | null;
+  montoPagadoTrabajador?: number | null;
+  montoRetenidoObraRed?: number | null;
+  referenciaConciliacion?: string | null;
+  notaConciliacion?: string | null;
+}
+
+export interface PagoConciliado extends DatosConciliacion {
+  id: string;
+  estado: PagoEstado;
+}
+
 // Respuesta de GET /pagos/admin/por-solicitud/:solicitudId (solo admin).
-export interface PagoDeSolicitudAdmin {
+export interface PagoDeSolicitudAdmin extends DatosConciliacion {
   id: string;
   estado: PagoEstado;
   metodo: "api_pagos_en_linea" | "boton";
@@ -75,6 +157,8 @@ interface PagosState {
   consultarEstado: (pagoId: string) => Promise<PagoEstado>;
   crearPagoBoton: (ofertaId: string) => Promise<DatosBotonPago>;
   fetchPorResolver: () => Promise<PagoPorResolver[]>;
+  fetchPorConciliar: () => Promise<PagoPorConciliar[]>;
+  conciliar: (pagoId: string, datos: ConciliarPagoInput) => Promise<PagoConciliado>;
   fetchPagoDeSolicitudAdmin: (solicitudId: string) => Promise<PagoDeSolicitudAdmin | null>;
   resolverManual: (
     pagoId: string,
@@ -124,6 +208,16 @@ export const usePagosStore = create<PagosState>()(() => ({
 
   fetchPorResolver: () =>
     apiFetch<PagoPorResolver[]>("/pagos/admin/por-resolver", { token: authToken() }),
+
+  fetchPorConciliar: () =>
+    apiFetch<PagoPorConciliar[]>("/pagos/admin/por-conciliar", { token: authToken() }),
+
+  conciliar: (pagoId, datos) =>
+    apiFetch<PagoConciliado>(`/pagos/${pagoId}/conciliar`, {
+      method: "PATCH",
+      body: datos,
+      token: authToken(),
+    }),
 
   fetchPagoDeSolicitudAdmin: (solicitudId) =>
     apiFetch<PagoDeSolicitudAdmin | null>(`/pagos/admin/por-solicitud/${solicitudId}`, {

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   NotFoundException,
@@ -7,7 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { PagosService } from './pagos.service';
+import { derivarCobroConfirmado, PagosService } from './pagos.service';
 import { esCandidatoSinConfirmar } from './candidato-sin-confirmar.util';
 import { MonitoreoPagosJob } from './monitoreo-pagos.job';
 import { Pago } from './pago.entity';
@@ -693,8 +694,12 @@ describe('PagosService', () => {
 
       expect(ofertasService.aceptar).toHaveBeenCalledWith('oferta-1');
       expect(pagosRepo.update).toHaveBeenCalledWith(
-        { id: 'pago-1' },
-        { estado: 'pendiente_reconciliacion_manual' },
+        expect.objectContaining({ id: 'pago-1', estado: expect.anything() }),
+        expect.objectContaining({
+          estado: 'pendiente_reconciliacion_manual',
+          origenConciliacion: 'fallo_aceptar',
+          estadoAntesConciliacion: 'pendiente',
+        }),
       );
       // El cobro sí ocurrió, pero la oferta nunca quedó confirmada — no
       // corresponde notificar "pago aprobado, oferta confirmada".
@@ -997,6 +1002,16 @@ describe('PagosService', () => {
         monto: 151500,
         montoBase: 150000,
         tarifaServicio: 1500,
+        origenConciliacion: null,
+        estadoAntesConciliacion: null,
+        conciliadoPor: null,
+        conciliadoEn: null,
+        resultadoConciliacion: null,
+        montoDevueltoCliente: null,
+        montoPagadoTrabajador: null,
+        montoRetenidoObraRed: null,
+        referenciaConciliacion: null,
+        notaConciliacion: null,
       });
     });
 
@@ -1075,8 +1090,12 @@ describe('PagosService', () => {
       const res = await service.resolverManual('pago-1', 'aprobado', 'admin1');
 
       expect(pagosRepo.update).toHaveBeenCalledWith(
-        { id: 'pago-1' },
-        { estado: 'pendiente_reconciliacion_manual' },
+        expect.objectContaining({ id: 'pago-1', estado: expect.anything() }),
+        expect.objectContaining({
+          estado: 'pendiente_reconciliacion_manual',
+          origenConciliacion: 'fallo_aceptar',
+          estadoAntesConciliacion: 'sin_confirmar',
+        }),
       );
       expect(res.estado).toBe('pendiente_reconciliacion_manual');
       expect(res.resolucionManual).toBe('aprobado');
@@ -1175,10 +1194,12 @@ describe('PagosService', () => {
         await expect(hook(tipo)).resolves.toBeUndefined();
 
         expect(pagosRepo.update).toHaveBeenCalledWith(
-          { id: 'pago-1' },
+          expect.objectContaining({ id: 'pago-1', estado: expect.anything() }),
           expect.objectContaining({
             estado: 'pendiente_reconciliacion_manual',
             conflictoWebhook: tipo,
+            origenConciliacion: 'conflicto_webhook',
+            estadoAntesConciliacion: estado,
           }),
         );
         expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
@@ -1315,7 +1336,11 @@ describe('PagosService', () => {
 
       expect(pagosRepo.update).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'pago-1', estado: expect.anything() }),
-        { estado: 'pendiente_reconciliacion_manual' },
+        {
+          estado: 'pendiente_reconciliacion_manual',
+          origenConciliacion: 'webhook_tras_cancelacion',
+          estadoAntesConciliacion: 'sin_confirmar',
+        },
       );
       expect(ofertasService.aceptar).not.toHaveBeenCalled();
     });
@@ -1384,8 +1409,12 @@ describe('PagosService', () => {
       await hook('SALE_APPROVED');
 
       expect(pagosRepo.update).toHaveBeenCalledWith(
-        { id: 'pago-1' },
-        { estado: 'pendiente_reconciliacion_manual' },
+        expect.objectContaining({ id: 'pago-1', estado: expect.anything() }),
+        expect.objectContaining({
+          estado: 'pendiente_reconciliacion_manual',
+          origenConciliacion: 'fallo_aceptar',
+          estadoAntesConciliacion: 'pendiente',
+        }),
       );
       expect(pagosRepo.update).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'pago-1' }),
@@ -1439,23 +1468,499 @@ describe('PagosService', () => {
   });
 
   describe('moverAConciliacionPorCancelacion', () => {
-    it('hace un update condicional (pendiente/sin_confirmar/retenido) y devuelve cuántos movió', async () => {
-      const manager = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+    const mkManager = (pagos: any[], affected = 1) => ({
+      find: jest.fn().mockResolvedValue(pagos),
+      update: jest.fn().mockResolvedValue({ affected }),
+    });
+
+    it('busca pagos pendiente/sin_confirmar/retenido, registra origen y estado previo y devuelve cuántos movió', async () => {
+      const manager = mkManager([mkPago({ estado: 'retenido' })]);
 
       const n = await service.moverAConciliacionPorCancelacion(manager as any, 'solicitud-1');
 
       expect(n).toBe(1);
+      expect(manager.find).toHaveBeenCalledWith(
+        Pago,
+        expect.objectContaining({ where: expect.objectContaining({ solicitudId: 'solicitud-1' }) }),
+      );
       expect(manager.update).toHaveBeenCalledWith(
         Pago,
-        { solicitudId: 'solicitud-1', estado: expect.anything() },
-        { estado: 'pendiente_reconciliacion_manual' },
+        expect.objectContaining({ id: 'pago-1', estado: expect.anything() }),
+        {
+          estado: 'pendiente_reconciliacion_manual',
+          origenConciliacion: 'cancelacion',
+          estadoAntesConciliacion: 'retenido',
+        },
+      );
+    });
+
+    it('registra el origen abandono cuando se le pide', async () => {
+      const manager = mkManager([mkPago({ estado: 'retenido' })]);
+
+      await service.moverAConciliacionPorCancelacion(manager as any, 'solicitud-1', 'abandono');
+
+      expect(manager.update).toHaveBeenCalledWith(
+        Pago,
+        expect.anything(),
+        expect.objectContaining({ origenConciliacion: 'abandono' }),
+      );
+    });
+
+    it('conserva el origen y el estado previo si el pago ya los tenía', async () => {
+      const manager = mkManager([
+        mkPago({ estado: 'pendiente', origenConciliacion: 'fallo_aceptar', estadoAntesConciliacion: 'sin_confirmar' }),
+      ]);
+
+      await service.moverAConciliacionPorCancelacion(manager as any, 'solicitud-1');
+
+      expect(manager.update).toHaveBeenCalledWith(
+        Pago,
+        expect.anything(),
+        expect.objectContaining({
+          origenConciliacion: 'fallo_aceptar',
+          estadoAntesConciliacion: 'sin_confirmar',
+        }),
       );
     });
 
     it('devuelve 0 si no había ningún pago en esos estados', async () => {
-      const manager = { update: jest.fn().mockResolvedValue({ affected: 0 }) };
+      const manager = mkManager([]);
 
       await expect(service.moverAConciliacionPorCancelacion(manager as any, 's')).resolves.toBe(0);
+      expect(manager.update).not.toHaveBeenCalled();
+    });
+
+    it('no cuenta un pago cuyo UPDATE condicional no afectó fila', async () => {
+      const manager = mkManager([mkPago({ estado: 'pendiente' })], 0);
+
+      await expect(service.moverAConciliacionPorCancelacion(manager as any, 's')).resolves.toBe(0);
+    });
+  });
+
+  describe('marcarParaConciliacion', () => {
+    it('fija origen y estado previo desde el pago cuando no los tenía', async () => {
+      const ok = await service.marcarParaConciliacion(mkPago({ estado: 'retenido' }) as any, 'disputa_mitad', {
+        desde: ['retenido'],
+      });
+
+      expect(ok).toBe(true);
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'pago-1' }),
+        {
+          estado: 'pendiente_reconciliacion_manual',
+          origenConciliacion: 'disputa_mitad',
+          estadoAntesConciliacion: 'retenido',
+        },
+      );
+    });
+
+    it('devuelve false si el UPDATE condicional no afecta fila', async () => {
+      pagosRepo.update.mockResolvedValue({ affected: 0 });
+
+      await expect(
+        service.marcarParaConciliacion(mkPago() as any, 'cancelacion', { desde: ['pendiente'] }),
+      ).resolves.toBe(false);
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // Conciliación manual
+  // ---------------------------------------------------------------------
+  describe('listarPorConciliar', () => {
+    it('devuelve [] sin consultar ofertas ni solicitudes si no hay pagos', async () => {
+      pagosRepo.find.mockResolvedValue([]);
+
+      await expect(service.listarPorConciliar()).resolves.toEqual([]);
+      expect(ofertasRepo.find).not.toHaveBeenCalled();
+      expect(solicitudesRepo.find).not.toHaveBeenCalled();
+    });
+
+    it('lista por createdAt ascendente, carga contexto en lote (withDeleted) y deriva cobroConfirmado', async () => {
+      pagosRepo.find.mockResolvedValue([
+        mkPago({
+          id: 'p1',
+          estado: 'pendiente_reconciliacion_manual',
+          origenConciliacion: 'cancelacion',
+          estadoAntesConciliacion: 'retenido',
+          montoBase: 99000,
+          tarifaServicio: 1000,
+          updatedAt: new Date(),
+        }),
+        mkPago({
+          id: 'p2',
+          solicitudId: 'solicitud-2',
+          ofertaId: 'oferta-2',
+          estado: 'pendiente_reconciliacion_manual',
+          origenConciliacion: 'abandono',
+          estadoAntesConciliacion: 'pendiente',
+        }),
+      ]);
+      ofertasRepo.find.mockResolvedValue([
+        { id: 'oferta-1', trabajadorUsername: 'trab1' },
+        { id: 'oferta-2', trabajadorUsername: 'trab2', motivoAbandono: 'enfermedad', motivoAbandonoDetalle: 'x' },
+      ]);
+      solicitudesRepo.find.mockResolvedValue([
+        { id: 'solicitud-1', clienteUsername: 'cli1', canceladaPor: 'cli1', canceladaRol: 'cliente', motivoCancelacion: 'cambio_de_planes', deletedAt: new Date() },
+        { id: 'solicitud-2', clienteUsername: 'cli2', resolucionDisputa: 'mitad' },
+      ]);
+
+      const res = await service.listarPorConciliar();
+
+      expect(pagosRepo.find).toHaveBeenCalledWith({
+        where: { estado: 'pendiente_reconciliacion_manual' },
+        order: { createdAt: 'ASC' },
+      });
+      expect(solicitudesRepo.find).toHaveBeenCalledTimes(1);
+      expect(solicitudesRepo.find).toHaveBeenCalledWith(expect.objectContaining({ withDeleted: true }));
+      expect(ofertasRepo.find).toHaveBeenCalledTimes(1);
+      expect(res).toHaveLength(2);
+      expect(res[0]).toMatchObject({
+        id: 'p1',
+        solicitudEliminada: true,
+        clienteUsername: 'cli1',
+        trabajadorUsername: 'trab1',
+        origenConciliacion: 'cancelacion',
+        cobroConfirmado: 'si',
+        contexto: expect.objectContaining({ canceladaPor: 'cli1', canceladaRol: 'cliente' }),
+      });
+      expect(res[1]).toMatchObject({
+        id: 'p2',
+        solicitudEliminada: false,
+        trabajadorUsername: 'trab2',
+        cobroConfirmado: 'desconocido',
+        contexto: expect.objectContaining({ motivoAbandono: 'enfermedad', resolucionDisputa: 'mitad' }),
+      });
+    });
+  });
+
+  describe('derivarCobroConfirmado', () => {
+    it.each([
+      [{ estadoAntesConciliacion: 'retenido' }, 'si'],
+      [{ origenConciliacion: 'fallo_aceptar', estadoAntesConciliacion: 'pendiente' }, 'si'],
+      [{ estadoAntesConciliacion: 'pendiente', eventoWebhookTrasCancelacion: 'SALE_APPROVED' }, 'si'],
+      [{ estadoAntesConciliacion: 'pendiente', eventoWebhookTrasCancelacion: 'SALE_REJECTED' }, 'no'],
+      [{ estadoAntesConciliacion: 'retenido', conflictoWebhook: 'SALE_REJECTED' }, 'no'],
+      [{ estadoAntesConciliacion: 'rechazado', conflictoWebhook: 'SALE_APPROVED' }, 'si'],
+      [{ estadoAntesConciliacion: 'pendiente' }, 'desconocido'],
+      [{ estadoAntesConciliacion: 'sin_confirmar' }, 'desconocido'],
+      [{}, 'desconocido'],
+    ])('%j -> %s', (campos, esperado) => {
+      expect(derivarCobroConfirmado(mkPago(campos) as any)).toBe(esperado);
+    });
+  });
+
+  describe('conciliar', () => {
+    const enConciliacion = (over: Record<string, any> = {}) =>
+      mkPago({
+        monto: 101000,
+        montoBase: 100000,
+        tarifaServicio: 1000,
+        estado: 'pendiente_reconciliacion_manual',
+        estadoAntesConciliacion: 'retenido',
+        origenConciliacion: 'disputa_mitad',
+        ...over,
+      });
+    const dto = (over: Record<string, any> = {}) => ({
+      huboCobro: true,
+      montoDevueltoCliente: 50500,
+      montoPagadoTrabajador: 50000,
+      montoRetenidoObraRed: 500,
+      referencia: 'REF-1',
+      nota: 'Devolución parcial',
+      ...over,
+    });
+
+    beforeEach(() => {
+      pagosRepo.findOne.mockResolvedValue(enConciliacion());
+      solicitudesRepo.findOne.mockResolvedValue({ id: 'solicitud-1', clienteUsername: 'cliente1' });
+      ofertasRepo.findOne.mockResolvedValue({ id: 'oferta-1', trabajadorUsername: 'trab1' });
+    });
+
+    it('404 si el pago no existe', async () => {
+      pagosRepo.findOne.mockResolvedValue(null);
+
+      await expect(service.conciliar('x', dto() as any, 'admin1')).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it.each(['pendiente', 'sin_confirmar', 'retenido', 'conciliado', 'liberado'])(
+      '409 sin efectos si el pago está en %s',
+      async (estado) => {
+        pagosRepo.findOne.mockResolvedValue(enConciliacion({ estado }));
+
+        await expect(service.conciliar('pago-1', dto() as any, 'admin1')).rejects.toBeInstanceOf(
+          ConflictException,
+        );
+        expect(pagosRepo.update).not.toHaveBeenCalled();
+        expect(notificacionesService.crear).not.toHaveBeenCalled();
+      },
+    );
+
+    it('409 si pierde la carrera (el UPDATE condicional no afecta fila) y no notifica', async () => {
+      pagosRepo.update.mockResolvedValue({ affected: 0 });
+
+      await expect(service.conciliar('pago-1', dto() as any, 'admin1')).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      expect(notificacionesService.crear).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['no suma el total', { montoRetenidoObraRed: 400 }],
+      ['suma de más', { montoRetenidoObraRed: 600 }],
+      ['monto negativo', { montoDevueltoCliente: -1, montoPagadoTrabajador: 51500 }],
+      ['monto no entero', { montoDevueltoCliente: 50500.5, montoPagadoTrabajador: 49999.5 }],
+      ['sin nota', { nota: '   ' }],
+      ['sin referencia con dinero que sale', { referencia: undefined }],
+      ['referencia en blanco con dinero que sale', { referencia: '  ' }],
+      ['sin cobro con montos distintos de 0', { huboCobro: false }],
+    ])('400 sin efectos: %s', async (_n, over) => {
+      await expect(service.conciliar('pago-1', dto(over) as any, 'admin1')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(pagosRepo.update).not.toHaveBeenCalled();
+      expect(notificacionesService.crear).not.toHaveBeenCalled();
+    });
+
+    it('reparto: reclama con UPDATE condicional, guarda auditoría y resultado repartido', async () => {
+      const res = await service.conciliar('pago-1', dto() as any, 'admin1');
+
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        { id: 'pago-1', estado: 'pendiente_reconciliacion_manual' },
+        expect.objectContaining({
+          estado: 'conciliado',
+          conciliadoPor: 'admin1',
+          conciliadoEn: expect.any(Date),
+          resultadoConciliacion: 'repartido',
+          montoDevueltoCliente: 50500,
+          montoPagadoTrabajador: 50000,
+          montoRetenidoObraRed: 500,
+          referenciaConciliacion: 'REF-1',
+          notaConciliacion: 'Devolución parcial',
+        }),
+      );
+      expect(res).toBeDefined();
+    });
+
+    it('reembolso total al cliente', async () => {
+      await service.conciliar(
+        'pago-1',
+        dto({ montoDevueltoCliente: 101000, montoPagadoTrabajador: 0, montoRetenidoObraRed: 0 }) as any,
+        'admin1',
+      );
+
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ resultadoConciliacion: 'reembolso_total' }),
+      );
+    });
+
+    it('liberado total: montoBase al trabajador, tarifa a ObraRed, sin referencia de devolución', async () => {
+      await service.conciliar(
+        'pago-1',
+        dto({ montoDevueltoCliente: 0, montoPagadoTrabajador: 100000, montoRetenidoObraRed: 1000 }) as any,
+        'admin1',
+      );
+
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ resultadoConciliacion: 'liberado_total' }),
+      );
+    });
+
+    it('todo retenido por ObraRed no exige referencia (no sale dinero)', async () => {
+      await service.conciliar(
+        'pago-1',
+        dto({
+          montoDevueltoCliente: 0,
+          montoPagadoTrabajador: 0,
+          montoRetenidoObraRed: 101000,
+          referencia: undefined,
+        }) as any,
+        'admin1',
+      );
+
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ resultadoConciliacion: 'repartido', referenciaConciliacion: null }),
+      );
+    });
+
+    it('sin cobro: montos en 0, sin referencia, solo notifica al cliente', async () => {
+      await service.conciliar(
+        'pago-1',
+        dto({
+          huboCobro: false,
+          montoDevueltoCliente: 0,
+          montoPagadoTrabajador: 0,
+          montoRetenidoObraRed: 0,
+          referencia: undefined,
+        }) as any,
+        'admin1',
+      );
+
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          resultadoConciliacion: 'sin_cobro',
+          montoDevueltoCliente: 0,
+          montoPagadoTrabajador: 0,
+          montoRetenidoObraRed: 0,
+        }),
+      );
+      expect(notificacionesService.crear).toHaveBeenCalledTimes(1);
+      expect(notificacionesService.crear).toHaveBeenCalledWith(
+        'cliente1',
+        'pago_conciliado',
+        'Confirmamos que no se hizo ningún cobro por esta solicitud.',
+        'solicitud-1',
+        'pago',
+        'pago-1',
+      );
+    });
+
+    it('notifica al cliente y al trabajador (si venía de retenido), cada uno con su monto y sin la nota', async () => {
+      await service.conciliar('pago-1', dto() as any, 'admin1');
+
+      expect(notificacionesService.crear).toHaveBeenCalledTimes(2);
+      const [cliente, trabajador] = notificacionesService.crear.mock.calls;
+      expect(cliente[0]).toBe('cliente1');
+      expect(cliente[1]).toBe('pago_conciliado');
+      expect(cliente[2]).toMatch(/devolvimos \$50[.,]500/);
+      expect(cliente[2]).not.toMatch(/50[.,]000/);
+      expect(trabajador[0]).toBe('trab1');
+      expect(trabajador[2]).toMatch(/pagaron \$50[.,]000/);
+      expect(trabajador[2]).not.toMatch(/50[.,]500/);
+      for (const c of [cliente, trabajador]) expect(c[2]).not.toContain('Devolución parcial');
+    });
+
+    it('no notifica al trabajador si el pago nunca estuvo retenido', async () => {
+      pagosRepo.findOne.mockResolvedValue(enConciliacion({ estadoAntesConciliacion: 'sin_confirmar' }));
+
+      await service.conciliar('pago-1', dto() as any, 'admin1');
+
+      expect(notificacionesService.crear).toHaveBeenCalledTimes(1);
+      expect(notificacionesService.crear.mock.calls[0][0]).toBe('cliente1');
+    });
+
+    it('trabajador sin pago recibe "No corresponde pago"', async () => {
+      await service.conciliar(
+        'pago-1',
+        dto({ montoDevueltoCliente: 101000, montoPagadoTrabajador: 0, montoRetenidoObraRed: 0 }) as any,
+        'admin1',
+      );
+
+      expect(notificacionesService.crear.mock.calls[1][2]).toBe('No corresponde pago por esta solicitud.');
+    });
+
+    it('un fallo al notificar no tumba la conciliación', async () => {
+      notificacionesService.crear.mockRejectedValue(new Error('boom'));
+
+      await expect(service.conciliar('pago-1', dto() as any, 'admin1')).resolves.toBeDefined();
+    });
+  });
+
+  describe('webhook sobre pagos conciliados y guardas', () => {
+    const rawBody = Buffer.from('{}');
+    const hook = (type: string) =>
+      service.procesarWebhook(rawBody, 'firma', { type, data: { payment_id: 'ref-1' } });
+    const conciliado = (over: Record<string, any> = {}) =>
+      mkPago({
+        estado: 'conciliado',
+        resultadoConciliacion: 'reembolso_total',
+        conciliadoPor: 'admin1',
+        conciliadoEn: new Date(),
+        notaConciliacion: 'n',
+        ...over,
+      });
+
+    it.each(['SALE_APPROVED', 'SALE_REJECTED'])(
+      '%s coherente (pago con cobro conciliado o evento irrelevante) se ignora',
+      async (tipo) => {
+        pagosRepo.findOne.mockResolvedValue(conciliado());
+        solicitudesRepo.findOne.mockResolvedValue({ id: 'solicitud-1', clienteUsername: 'c', estado: 'ejecucion' });
+
+        await expect(hook(tipo)).resolves.toBeUndefined();
+
+        expect(pagosRepo.update).not.toHaveBeenCalled();
+        expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+        expect(ofertasService.aceptar).not.toHaveBeenCalled();
+      },
+    );
+
+    it('SALE_REJECTED sobre sin_cobro es coherente y se ignora', async () => {
+      pagosRepo.findOne.mockResolvedValue(conciliado({ resultadoConciliacion: 'sin_cobro' }));
+
+      await hook('SALE_REJECTED');
+
+      expect(pagosRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('conciliado también se ignora si la solicitud está cancelada', async () => {
+      pagosRepo.findOne.mockResolvedValue(conciliado());
+      solicitudesRepo.findOne.mockResolvedValue({ id: 'solicitud-1', clienteUsername: 'c', estado: 'cancelado' });
+
+      await hook('SALE_APPROVED');
+
+      expect(pagosRepo.update).not.toHaveBeenCalled();
+      expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+    });
+
+    it('SALE_APPROVED sobre sin_cobro reabre la conciliación, registra conflictoWebhook y avisa a admins', async () => {
+      pagosRepo.findOne.mockResolvedValue(conciliado({ resultadoConciliacion: 'sin_cobro' }));
+
+      await hook('SALE_APPROVED');
+
+      expect(pagosRepo.update).toHaveBeenCalledWith(
+        { id: 'pago-1', estado: 'conciliado' },
+        expect.objectContaining({
+          estado: 'pendiente_reconciliacion_manual',
+          conflictoWebhook: 'SALE_APPROVED',
+        }),
+      );
+      // Conserva los campos de la conciliación anterior hasta la nueva.
+      const cambios = pagosRepo.update.mock.calls[0][1];
+      expect(cambios).not.toHaveProperty('conciliadoPor');
+      expect(cambios).not.toHaveProperty('resultadoConciliacion');
+      expect(notificacionesService.notificarAdmins).toHaveBeenCalledTimes(1);
+      expect(notificacionesService.notificarAdmins).toHaveBeenCalledWith(
+        'pago_conflicto_webhook_admin',
+        expect.any(String),
+        'solicitud-1',
+        'pago',
+        'pago-1',
+      );
+    });
+
+    it('no avisa dos veces: si ya hay conflictoWebhook o pierde la carrera', async () => {
+      pagosRepo.findOne.mockResolvedValue(
+        conciliado({ resultadoConciliacion: 'sin_cobro', conflictoWebhook: 'SALE_APPROVED' }),
+      );
+      await hook('SALE_APPROVED');
+      expect(pagosRepo.update).not.toHaveBeenCalled();
+
+      pagosRepo.findOne.mockResolvedValue(conciliado({ resultadoConciliacion: 'sin_cobro' }));
+      pagosRepo.update.mockResolvedValue({ affected: 0 });
+      await hook('SALE_APPROVED');
+      expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();
+    });
+
+    it('un webhook que contradice la resolución manual pero llega con el pago ya conciliado no lo pisa', async () => {
+      pagosRepo.findOne.mockResolvedValue(
+        conciliado({ resueltoManualmentePor: 'admin1', resolucionManual: 'aprobado' }),
+      );
+
+      await hook('SALE_REJECTED');
+
+      expect(pagosRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('un webhook tardío sobre una solicitud cancelada con pago conciliado no reescribe el estado', async () => {
+      pagosRepo.findOne.mockResolvedValue(conciliado());
+      solicitudesRepo.findOne.mockResolvedValue({ id: 'solicitud-1', clienteUsername: 'c', estado: 'cancelado' });
+
+      await hook('SALE_REJECTED');
+
+      expect(pagosRepo.update).not.toHaveBeenCalled();
     });
   });
 });

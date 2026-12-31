@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Inject,
@@ -11,7 +12,12 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, IsNull, Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
-import { Pago, PagoEstado } from './pago.entity';
+import {
+  OrigenConciliacion,
+  Pago,
+  PagoEstado,
+  ResultadoConciliacion,
+} from './pago.entity';
 import { Oferta } from '../ofertas/oferta.entity';
 import { Solicitud } from '../solicitudes/solicitud.entity';
 import { estaExpirada, OfertasService } from '../ofertas/ofertas.service';
@@ -22,6 +28,7 @@ import { BOTON_PAGO_ADAPTER } from './boton-pago.adapter';
 import type { BotonPagoAdapterInterface } from './boton-pago.adapter';
 import { CrearIntentoDto } from './dto/crear-intento.dto';
 import { EjecutarPagoDto } from './dto/ejecutar-pago.dto';
+import { ConciliarPagoDto } from './dto/conciliar-pago.dto';
 import { calcularTarifaServicio } from './tarifa-servicio.util';
 import { esCandidatoSinConfirmar } from './candidato-sin-confirmar.util';
 
@@ -55,7 +62,80 @@ const ESTADOS_TERMINALES: PagoEstado[] = [
   'liberado',
   'reembolsado',
   'pendiente_reconciliacion_manual',
+  'conciliado',
 ];
+
+// Estados desde los que un conflicto de webhook puede reabrir la conciliación:
+// todos menos `conciliado`, que se maneja aparte.
+const ESTADOS_CONFLICTO_WEBHOOK: PagoEstado[] = [
+  'pendiente',
+  'sin_confirmar',
+  'aprobado',
+  'rechazado',
+  'retenido',
+  'liberado',
+  'reembolsado',
+  'pendiente_reconciliacion_manual',
+];
+
+export type CobroConfirmado = 'si' | 'no' | 'desconocido';
+
+export interface PagoPorConciliar {
+  id: string;
+  metodo: Pago['metodo'];
+  estado: PagoEstado;
+  monto: number;
+  montoBase: number;
+  tarifaServicio: number;
+  ordenId: string | null;
+  boldReferenceId: string | null;
+  ofertaId: string;
+  solicitudId: string;
+  solicitudEliminada: boolean;
+  clienteUsername: string | null;
+  trabajadorUsername: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  origenConciliacion: OrigenConciliacion | null;
+  estadoAntesConciliacion: PagoEstado | null;
+  cobroConfirmado: CobroConfirmado;
+  contexto: {
+    resolucionDisputa: string | null;
+    canceladaPor: string | null;
+    canceladaRol: string | null;
+    motivoCancelacion: string | null;
+    motivoCancelacionDetalle: string | null;
+    motivoAbandono: string | null;
+    motivoAbandonoDetalle: string | null;
+    eventoWebhookTrasCancelacion: string | null;
+    conflictoWebhook: string | null;
+    resolucionManual: string | null;
+    resueltoManualmentePor: string | null;
+  };
+}
+
+// ¿Bold confirmó el cobro? Los eventos de webhook registrados mandan; después
+// el estado previo. Un pago `pendiente`/`sin_confirmar` sin evento queda
+// `desconocido` (el admin debe mirar en Bold).
+export function derivarCobroConfirmado(pago: Pago): CobroConfirmado {
+  const eventos = [pago.eventoWebhookTrasCancelacion, pago.conflictoWebhook];
+  if (eventos.includes('SALE_APPROVED')) return 'si';
+  if (eventos.includes('SALE_REJECTED')) return 'no';
+  if (pago.origenConciliacion === 'fallo_aceptar') return 'si';
+  if (pago.estadoAntesConciliacion === 'retenido') return 'si';
+  return 'desconocido';
+}
+
+const formatoCop = (n: number) => `$${n.toLocaleString('es-CO')}`;
+
+export interface OpcionesMarcarConciliacion {
+  // Estados desde los que se acepta el cambio (UPDATE condicional).
+  desde: PagoEstado[];
+  // Estado que se registra como "de dónde venía" (por defecto pago.estado).
+  estadoAntes?: PagoEstado;
+  manager?: EntityManager;
+  extra?: Partial<Pago>;
+}
 
 @Injectable()
 export class PagosService {
@@ -297,6 +377,16 @@ export class PagosService {
     monto: number;
     montoBase: number;
     tarifaServicio: number;
+    origenConciliacion: OrigenConciliacion | null;
+    estadoAntesConciliacion: PagoEstado | null;
+    conciliadoPor: string | null;
+    conciliadoEn: Date | null;
+    resultadoConciliacion: ResultadoConciliacion | null;
+    montoDevueltoCliente: number | null;
+    montoPagadoTrabajador: number | null;
+    montoRetenidoObraRed: number | null;
+    referenciaConciliacion: string | null;
+    notaConciliacion: string | null;
   } | null> {
     const pago = await this.findBySolicitud(solicitudId);
     if (!pago) return null;
@@ -307,6 +397,16 @@ export class PagosService {
       monto: pago.monto,
       montoBase: pago.montoBase,
       tarifaServicio: pago.tarifaServicio,
+      origenConciliacion: pago.origenConciliacion ?? null,
+      estadoAntesConciliacion: pago.estadoAntesConciliacion ?? null,
+      conciliadoPor: pago.conciliadoPor ?? null,
+      conciliadoEn: pago.conciliadoEn ?? null,
+      resultadoConciliacion: pago.resultadoConciliacion ?? null,
+      montoDevueltoCliente: pago.montoDevueltoCliente ?? null,
+      montoPagadoTrabajador: pago.montoPagadoTrabajador ?? null,
+      montoRetenidoObraRed: pago.montoRetenidoObraRed ?? null,
+      referenciaConciliacion: pago.referenciaConciliacion ?? null,
+      notaConciliacion: pago.notaConciliacion ?? null,
     };
   }
 
@@ -327,23 +427,52 @@ export class PagosService {
     return this.pagosRepo.save(pago);
   }
 
+  // Único punto que pasa un pago a pendiente_reconciliacion_manual: fija el
+  // origen (solo si no tenía uno, se conserva el primero) y el estado previo
+  // (idem). UPDATE condicional por estado; devuelve true si cambió la fila.
+  async marcarParaConciliacion(
+    pago: Pago,
+    origen: OrigenConciliacion,
+    opciones: OpcionesMarcarConciliacion,
+  ): Promise<boolean> {
+    const criterio = { id: pago.id, estado: In<PagoEstado>(opciones.desde) };
+    const cambios = {
+      estado: 'pendiente_reconciliacion_manual' as const,
+      origenConciliacion: pago.origenConciliacion ?? origen,
+      estadoAntesConciliacion:
+        pago.estadoAntesConciliacion ?? opciones.estadoAntes ?? pago.estado,
+      ...(opciones.extra ?? {}),
+    };
+    const res = opciones.manager
+      ? await opciones.manager.update(Pago, criterio, cambios)
+      : await this.pagosRepo.update(criterio, cambios);
+    return res.affected === 1;
+  }
+
   // Cancelación/abandono: todo dinero cobrado o posiblemente cobrado pasa a
-  // conciliación manual (nunca se reembolsa automáticamente). UPDATE
-  // condicional dentro de la transacción de la cancelación: solo toca pagos
-  // que siguen en curso o retenidos. Devuelve cuántos pagos movió.
+  // conciliación manual (nunca se reembolsa automáticamente). Dentro de la
+  // transacción de la cancelación: solo toca pagos que siguen en curso o
+  // retenidos. Devuelve cuántos pagos movió.
   async moverAConciliacionPorCancelacion(
     manager: EntityManager,
     solicitudId: string,
+    origen: 'cancelacion' | 'abandono' = 'cancelacion',
   ): Promise<number> {
-    const res = await manager.update(
-      Pago,
-      {
+    const pagos = await manager.find(Pago, {
+      where: {
         solicitudId,
         estado: In<PagoEstado>(['pendiente', 'sin_confirmar', 'retenido']),
       },
-      { estado: 'pendiente_reconciliacion_manual' },
-    );
-    return res.affected ?? 0;
+    });
+    let movidos = 0;
+    for (const pago of pagos) {
+      const ok = await this.marcarParaConciliacion(pago, origen, {
+        desde: [pago.estado],
+        manager,
+      });
+      if (ok) movidos++;
+    }
+    return movidos;
   }
 
   async marcarEstado(pagoId: string, estado: PagoEstado): Promise<Pago> {
@@ -403,6 +532,12 @@ export class PagosService {
       );
       return;
     }
+    // Pago ya conciliado por un admin: coherente → se ignora; contradictorio
+    // → se reabre la conciliación.
+    if (pago.estado === 'conciliado') {
+      await this.manejarWebhookSobreConciliado(pago, tipo, paymentId);
+      return;
+    }
     // Solicitud cancelada o con soft delete: el webhook nunca reactiva nada.
     // Va antes del chequeo de terminales porque el pago de una solicitud
     // cancelada ya está en pendiente_reconciliacion_manual (terminal).
@@ -432,7 +567,9 @@ export class PagosService {
       // Perdió la carrera contra otro webhook o contra una resolución manual:
       // se recarga y se aplican las reglas de "ya resuelto".
       const actual = await this.pagosRepo.findOne({ where: { id: pago.id } });
-      if (actual?.resueltoManualmentePor) {
+      if (actual?.estado === 'conciliado') {
+        await this.manejarWebhookSobreConciliado(actual, tipo, paymentId);
+      } else if (actual?.resueltoManualmentePor) {
         await this.manejarWebhookTrasResolucionManual(actual, tipo, paymentId);
       } else if (actual && (await this.solicitudCancelada(actual.solicitudId))) {
         // La cancelación se confirmó entre la lectura y el reclamo del pago.
@@ -461,6 +598,7 @@ export class PagosService {
       cambios,
     );
     if (reclamo.affected !== 1) return { gano: false, pago };
+    const estadoPrevio = pago.estado;
     Object.assign(pago, cambios);
 
     if (resultado === 'aprobado') {
@@ -478,10 +616,10 @@ export class PagosService {
           }`,
           err instanceof Error ? err.stack : undefined,
         );
-        await this.pagosRepo.update(
-          { id: pago.id },
-          { estado: 'pendiente_reconciliacion_manual' },
-        );
+        await this.marcarParaConciliacion(pago, 'fallo_aceptar', {
+          desde: ['retenido'],
+          estadoAntes: estadoPrevio,
+        });
         pago.estado = 'pendiente_reconciliacion_manual';
         await this.avisarSiSolicitudCancelada(pago);
         return { gano: true, pago };
@@ -541,7 +679,7 @@ export class PagosService {
     }
     // Pagos que ya tuvieron un desenlace propio (rechazado/liberado/reembolsado)
     // no tienen nada que conciliar por la cancelación.
-    if (['rechazado', 'liberado', 'reembolsado'].includes(pago.estado)) return;
+    if (['rechazado', 'liberado', 'reembolsado', 'conciliado'].includes(pago.estado)) return;
 
     const boldReferenceId = pago.boldReferenceId ?? paymentId;
     const reclamo = await this.pagosRepo.update(
@@ -553,10 +691,9 @@ export class PagosService {
     );
     if (reclamo.affected !== 1) return; // ya registrado y avisado
 
-    await this.pagosRepo.update(
-      { id: pago.id, estado: In<PagoEstado>(['pendiente', 'sin_confirmar']) },
-      { estado: 'pendiente_reconciliacion_manual' },
-    );
+    await this.marcarParaConciliacion(pago, 'webhook_tras_cancelacion', {
+      desde: ['pendiente', 'sin_confirmar'],
+    });
     await this.notificarAdminsPagoCancelada(pago, tipo === 'SALE_APPROVED');
   }
 
@@ -623,17 +760,53 @@ export class PagosService {
     this.logger.error(
       `Webhook ${tipo} contradice la resolución manual '${pago.resolucionManual}' hecha por ${pago.resueltoManualmentePor} (pagoId=${pago.id}, ofertaId=${pago.ofertaId})`,
     );
-    await this.pagosRepo.update(
-      { id: pago.id },
+    const marcado = await this.marcarParaConciliacion(pago, 'conflicto_webhook', {
+      desde: ESTADOS_CONFLICTO_WEBHOOK,
+      extra: {
+        conflictoWebhook: tipo,
+        ...(paymentId && !pago.boldReferenceId ? { boldReferenceId: paymentId } : {}),
+      },
+    });
+    if (!marcado) return; // p. ej. se concilió entre la lectura y este UPDATE
+    await this.notificacionesService.notificarAdmins(
+      'pago_conflicto_webhook_admin',
+      `Bold envió ${tipo} para un pago que ya se resolvió manualmente como ${pago.resolucionManual}. Requiere reconciliación manual en Pagos sin confirmar.`,
+      pago.solicitudId,
+      'pago',
+      pago.id,
+    );
+  }
+
+  // Webhook sobre un pago `conciliado`. Solo contradice lo registrado un
+  // SALE_APPROVED sobre un `sin_cobro` (Bold sí cobró): el pago vuelve a
+  // conciliación, se guarda el evento en conflictoWebhook y se avisa a los
+  // admins una sola vez. Los campos de la conciliación previa se conservan
+  // hasta que se registre la nueva. Siempre responde OK a Bold.
+  private async manejarWebhookSobreConciliado(
+    pago: Pago,
+    tipo: string | undefined,
+    paymentId: string | undefined,
+  ): Promise<void> {
+    if (tipo !== 'SALE_APPROVED' || pago.resultadoConciliacion !== 'sin_cobro') {
+      return; // coherente con lo registrado, o evento irrelevante
+    }
+    if (pago.conflictoWebhook) return; // ya reabierto y avisado antes
+
+    this.logger.error(
+      `Webhook ${tipo} contradice la conciliación sin_cobro de ${pago.conciliadoPor} del ${pago.conciliadoEn?.toISOString?.() ?? pago.conciliadoEn} (pagoId=${pago.id}, nota='${pago.notaConciliacion}', referencia='${pago.referenciaConciliacion ?? ''}')`,
+    );
+    const res = await this.pagosRepo.update(
+      { id: pago.id, estado: 'conciliado' },
       {
         estado: 'pendiente_reconciliacion_manual',
         conflictoWebhook: tipo,
         ...(paymentId && !pago.boldReferenceId ? { boldReferenceId: paymentId } : {}),
       },
     );
+    if (res.affected !== 1) return;
     await this.notificacionesService.notificarAdmins(
       'pago_conflicto_webhook_admin',
-      `Bold envió ${tipo} para un pago que ya se resolvió manualmente como ${pago.resolucionManual}. Requiere reconciliación manual en Pagos sin confirmar.`,
+      'Bold envió SALE_APPROVED para un pago que se concilió como "sin cobro". El pago volvió a Por conciliar.',
       pago.solicitudId,
       'pago',
       pago.id,
@@ -795,5 +968,197 @@ export class PagosService {
     });
     if (!gano) throw noResoluble;
     return actualizado;
+  }
+
+  // Pagos en pendiente_reconciliacion_manual, del más viejo al más nuevo, con
+  // el contexto para conciliar contra Bold. Ofertas y solicitudes (incluidas
+  // las de soft delete) se cargan en lote: 3 consultas sin importar el volumen.
+  async listarPorConciliar(): Promise<PagoPorConciliar[]> {
+    const pagos = await this.pagosRepo.find({
+      where: { estado: 'pendiente_reconciliacion_manual' },
+      order: { createdAt: 'ASC' },
+    });
+    if (pagos.length === 0) return [];
+
+    const ofertas = await this.ofertasRepo.find({
+      where: { id: In([...new Set(pagos.map((p) => p.ofertaId))]) },
+    });
+    const solicitudes = await this.solicitudesRepo.find({
+      where: { id: In([...new Set(pagos.map((p) => p.solicitudId))]) },
+      withDeleted: true,
+    });
+    const ofertaPorId = new Map(ofertas.map((o) => [o.id, o]));
+    const solicitudPorId = new Map(solicitudes.map((s) => [s.id, s]));
+
+    return pagos.map((p) => {
+      const oferta = ofertaPorId.get(p.ofertaId);
+      const solicitud = solicitudPorId.get(p.solicitudId);
+      return {
+        id: p.id,
+        metodo: p.metodo,
+        estado: p.estado,
+        monto: p.monto,
+        montoBase: p.montoBase,
+        tarifaServicio: p.tarifaServicio,
+        ordenId: p.ordenId ?? null,
+        boldReferenceId: p.boldReferenceId ?? null,
+        ofertaId: p.ofertaId,
+        solicitudId: p.solicitudId,
+        solicitudEliminada: !!solicitud?.deletedAt,
+        clienteUsername: solicitud?.clienteUsername ?? null,
+        trabajadorUsername: oferta?.trabajadorUsername ?? null,
+        createdAt: p.createdAt,
+        updatedAt: p.updatedAt,
+        origenConciliacion: p.origenConciliacion ?? null,
+        estadoAntesConciliacion: p.estadoAntesConciliacion ?? null,
+        cobroConfirmado: derivarCobroConfirmado(p),
+        contexto: {
+          resolucionDisputa: solicitud?.resolucionDisputa ?? null,
+          canceladaPor: solicitud?.canceladaPor ?? null,
+          canceladaRol: solicitud?.canceladaRol ?? null,
+          motivoCancelacion: solicitud?.motivoCancelacion ?? null,
+          motivoCancelacionDetalle: solicitud?.motivoCancelacionDetalle ?? null,
+          motivoAbandono: oferta?.motivoAbandono ?? null,
+          motivoAbandonoDetalle: oferta?.motivoAbandonoDetalle ?? null,
+          eventoWebhookTrasCancelacion: p.eventoWebhookTrasCancelacion ?? null,
+          conflictoWebhook: p.conflictoWebhook ?? null,
+          resolucionManual: p.resolucionManual ?? null,
+          resueltoManualmentePor: p.resueltoManualmentePor ?? null,
+        },
+      };
+    });
+  }
+
+  // Registra la conciliación hecha a mano por un admin. La app no mueve
+  // dinero: solo deja constancia de lo que se devolvió/pagó/retuvo.
+  async conciliar(
+    pagoId: string,
+    dto: ConciliarPagoDto,
+    adminUsername: string,
+  ): Promise<Pago> {
+    const pago = await this.pagosRepo.findOne({ where: { id: pagoId } });
+    if (!pago) throw new NotFoundException('Pago no encontrado');
+    if (pago.estado !== 'pendiente_reconciliacion_manual') {
+      throw new ConflictException('Este pago no está pendiente de conciliación manual');
+    }
+
+    const nota = dto.nota?.trim();
+    if (!nota) throw new BadRequestException('La nota es obligatoria');
+
+    const devuelto = dto.huboCobro ? dto.montoDevueltoCliente : 0;
+    const pagado = dto.huboCobro ? dto.montoPagadoTrabajador : 0;
+    const retenido = dto.huboCobro ? dto.montoRetenidoObraRed : 0;
+    const montos = [
+      dto.montoDevueltoCliente,
+      dto.montoPagadoTrabajador,
+      dto.montoRetenidoObraRed,
+    ];
+    if (montos.some((m) => !Number.isInteger(m) || m < 0)) {
+      throw new BadRequestException('Los montos deben ser enteros mayores o iguales a 0');
+    }
+    if (!dto.huboCobro && montos.some((m) => m !== 0)) {
+      throw new BadRequestException('Si no hubo cobro, los tres montos deben ser 0');
+    }
+    if (dto.huboCobro && devuelto + pagado + retenido !== pago.monto) {
+      throw new BadRequestException(
+        `Los montos deben sumar exactamente el total cobrado (${pago.monto})`,
+      );
+    }
+    if (dto.huboCobro && pago.monto <= 0) {
+      throw new BadRequestException('El pago no tiene monto cobrado: registra "no hubo cobro"');
+    }
+    const referencia = dto.referencia?.trim() || null;
+    if ((devuelto > 0 || pagado > 0) && !referencia) {
+      throw new BadRequestException(
+        'La referencia es obligatoria cuando sale dinero (devolución o pago al trabajador)',
+      );
+    }
+
+    let resultado: ResultadoConciliacion;
+    if (!dto.huboCobro) resultado = 'sin_cobro';
+    else if (devuelto === pago.monto) resultado = 'reembolso_total';
+    else if (devuelto === 0 && pagado === pago.montoBase && retenido === pago.tarifaServicio) {
+      resultado = 'liberado_total';
+    } else resultado = 'repartido';
+
+    const conciliadoEn = new Date();
+    const reclamo = await this.pagosRepo.update(
+      { id: pago.id, estado: 'pendiente_reconciliacion_manual' },
+      {
+        estado: 'conciliado',
+        conciliadoPor: adminUsername,
+        conciliadoEn,
+        resultadoConciliacion: resultado,
+        montoDevueltoCliente: devuelto,
+        montoPagadoTrabajador: pagado,
+        montoRetenidoObraRed: retenido,
+        referenciaConciliacion: referencia,
+        notaConciliacion: nota,
+      },
+    );
+    if (reclamo.affected !== 1) {
+      throw new ConflictException('Este pago no está pendiente de conciliación manual');
+    }
+    this.logger.log(
+      `Pago ${pago.id} conciliado por ${adminUsername}: ${resultado} (cliente=${devuelto}, trabajador=${pagado}, obrared=${retenido})`,
+    );
+
+    await this.notificarConciliacion(pago, resultado, devuelto, pagado);
+
+    const actualizado = await this.pagosRepo.findOne({ where: { id: pago.id } });
+    return actualizado ?? Object.assign(pago, { estado: 'conciliado', resultadoConciliacion: resultado });
+  }
+
+  // Cada parte ve solo su monto; la nota interna nunca se incluye. Un fallo
+  // aquí no tumba la conciliación ya registrada.
+  private async notificarConciliacion(
+    pago: Pago,
+    resultado: ResultadoConciliacion,
+    devuelto: number,
+    pagado: number,
+  ): Promise<void> {
+    try {
+      const solicitud = await this.solicitudesRepo.findOne({
+        where: { id: pago.solicitudId },
+        withDeleted: true,
+      });
+      if (solicitud) {
+        const mensaje =
+          resultado === 'sin_cobro'
+            ? 'Confirmamos que no se hizo ningún cobro por esta solicitud.'
+            : devuelto > 0
+              ? `El equipo de ObraRed concilió tu pago: te devolvimos ${formatoCop(devuelto)} a tu medio de pago.`
+              : 'El equipo de ObraRed concilió tu pago: no corresponde devolución por esta solicitud.';
+        await this.notificar(
+          solicitud.clienteUsername,
+          'pago_conciliado',
+          mensaje,
+          solicitud.id,
+          'pago',
+          pago.id,
+        );
+      }
+
+      if (resultado !== 'sin_cobro' && pago.estadoAntesConciliacion === 'retenido') {
+        const oferta = await this.ofertasRepo.findOne({ where: { id: pago.ofertaId } });
+        if (oferta) {
+          await this.notificar(
+            oferta.trabajadorUsername,
+            'pago_conciliado',
+            pagado > 0
+              ? `Se te pagaron ${formatoCop(pagado)} por esta solicitud.`
+              : 'No corresponde pago por esta solicitud.',
+            pago.solicitudId,
+            'pago',
+            pago.id,
+          );
+        }
+      }
+    } catch (err) {
+      this.logger.error(
+        `No se pudo notificar la conciliación del pago ${pago.id}`,
+        err instanceof Error ? err.stack : err,
+      );
+    }
   }
 }

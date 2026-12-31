@@ -527,6 +527,10 @@ describe('Pagos sin confirmar: admin (e2e)', () => {
     expect(conPago.body).toEqual({
       id: pago.id, estado: 'retenido', metodo: 'api_pagos_en_linea',
       monto: 232300, montoBase: 230000, tarifaServicio: 2300,
+      origenConciliacion: null, estadoAntesConciliacion: null, conciliadoPor: null,
+      conciliadoEn: null, resultadoConciliacion: null, montoDevueltoCliente: null,
+      montoPagadoTrabajador: null, montoRetenidoObraRed: null, referenciaConciliacion: null,
+      notaConciliacion: null,
     });
   });
 
@@ -660,5 +664,240 @@ describe('Pagos sin confirmar: admin (e2e)', () => {
       .send({ ofertaId });
     expect(res.status).toBe(409);
     expect(res.body.message).toContain('Ya hay un pago en verificación');
+  });
+});
+
+// Conciliación manual de pagos en pendiente_reconciliacion_manual.
+describe('Conciliación manual de pagos (e2e)', () => {
+  let app: INestApplication;
+  let dataSource: DataSource;
+  let clienteToken: string;
+  let trabajadorToken: string;
+  let adminToken: string;
+
+  const firmarBody = (rawBody: string): string =>
+    createHmac('sha256', process.env.BOLD_SECRET_KEY as string)
+      .update(Buffer.from(rawBody).toString('base64'))
+      .digest('hex');
+
+  const enviarWebhook = (payload: object) => {
+    const rawBody = JSON.stringify(payload);
+    return request(app.getHttpServer())
+      .post('/pagos/webhook')
+      .set('Content-Type', 'application/json')
+      .set('x-bold-signature', firmarBody(rawBody))
+      .send(rawBody);
+  };
+
+  const crearSolicitudConOferta = async (descripcion: string) => {
+    const solicitud = await request(app.getHttpServer())
+      .post('/solicitudes')
+      .set('Authorization', `Bearer ${clienteToken}`)
+      .send({
+        tipo: 'plomeria',
+        descripcion,
+        presupuesto: 100000,
+        ubicacion: 'Manga, Cartagena',
+        estado: 'publicado',
+      });
+    const oferta = await request(app.getHttpServer())
+      .post('/ofertas')
+      .set('Authorization', `Bearer ${trabajadorToken}`)
+      .send({
+        solicitudId: solicitud.body.id,
+        precio: 100000,
+        mensaje: 'Puedo hacer el trabajo con garantía incluida.',
+        fechaInicio: new Date().toISOString().slice(0, 10),
+      });
+    return { solicitudId: solicitud.body.id, ofertaId: oferta.body.id };
+  };
+
+  const crearPagoPorConciliar = async (
+    descripcion: string,
+    over: Partial<Pago> = {},
+  ): Promise<{ pagoId: string; solicitudId: string }> => {
+    const { solicitudId, ofertaId } = await crearSolicitudConOferta(descripcion);
+    const repo = dataSource.getRepository(Pago);
+    const guardado = await repo.save(
+      repo.create({
+        solicitudId, ofertaId, monto: 101000, montoBase: 100000, tarifaServicio: 1000,
+        estado: 'pendiente_reconciliacion_manual', estadoAntesConciliacion: 'retenido',
+        origenConciliacion: 'disputa_mitad', boldReferenceId: `ref-conc-${Math.random()}`,
+        ...over,
+      }),
+    );
+    return { pagoId: guardado.id, solicitudId };
+  };
+
+  const conciliar = (token: string, pagoId: string, body: object) =>
+    request(app.getHttpServer())
+      .patch(`/pagos/${pagoId}/conciliar`)
+      .set('Authorization', `Bearer ${token}`)
+      .send(body);
+
+  const cuerpoValido = {
+    huboCobro: true,
+    montoDevueltoCliente: 50500,
+    montoPagadoTrabajador: 50000,
+    montoRetenidoObraRed: 500,
+    referencia: 'REF-123',
+    nota: 'Devolución parcial hecha desde el panel de Bold.',
+  };
+
+  beforeAll(async () => {
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    app = moduleFixture.createNestApplication();
+    configureApp(app);
+    await app.init();
+    dataSource = app.get(DataSource);
+
+    const suffix = Date.now();
+    const reg = async (prefix: string, role: string) =>
+      request(app.getHttpServer())
+        .post('/auth/register')
+        .send({ username: `${prefix}_${suffix}`, password: 'password123', name: prefix, role });
+    clienteToken = (await reg('e2e_cli_cn', 'cliente')).body.token;
+    trabajadorToken = (await reg('e2e_trab_cn', 'trabajador')).body.token;
+    adminToken = (await reg('e2e_adm_cn', 'admin')).body.token;
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('403 para cliente y trabajador en listado y conciliación; 401 sin token', async () => {
+    for (const token of [clienteToken, trabajadorToken]) {
+      const lista = await request(app.getHttpServer())
+        .get('/pagos/admin/por-conciliar')
+        .set('Authorization', `Bearer ${token}`);
+      expect(lista.status).toBe(403);
+      expect((await conciliar(token, 'x', cuerpoValido)).status).toBe(403);
+    }
+    expect((await request(app.getHttpServer()).get('/pagos/admin/por-conciliar')).status).toBe(401);
+  });
+
+  it('404 si el pago no existe y 400 por validación de DTO', async () => {
+    expect((await conciliar(adminToken, 'no-existe', cuerpoValido)).status).toBe(404);
+    const { pagoId } = await crearPagoPorConciliar('DTO invalido.');
+    const sinNota = await conciliar(adminToken, pagoId, { ...cuerpoValido, nota: '' });
+    expect(sinNota.status).toBe(400);
+    const noEntero = await conciliar(adminToken, pagoId, { ...cuerpoValido, montoDevueltoCliente: 1.5 });
+    expect(noEntero.status).toBe(400);
+    const negativo = await conciliar(adminToken, pagoId, { ...cuerpoValido, montoRetenidoObraRed: -1 });
+    expect(negativo.status).toBe(400);
+    const noSuma = await conciliar(adminToken, pagoId, { ...cuerpoValido, montoRetenidoObraRed: 1 });
+    expect(noSuma.status).toBe(400);
+    const sinRef = await conciliar(adminToken, pagoId, { ...cuerpoValido, referencia: undefined });
+    expect(sinRef.status).toBe(400);
+    expect(
+      (await dataSource.getRepository(Pago).findOne({ where: { id: pagoId } }))?.estado,
+    ).toBe('pendiente_reconciliacion_manual');
+  });
+
+  it('lista por conciliar con el contrato (incluye solicitudes con soft delete) y conciliar lo saca de la lista', async () => {
+    const a = await crearPagoPorConciliar('Listado conciliar A.');
+    const b = await crearPagoPorConciliar('Listado conciliar B.', {
+      origenConciliacion: 'cancelacion', estadoAntesConciliacion: 'pendiente',
+    });
+    await dataSource.query(`UPDATE solicitudes SET deletedAt = datetime('now') WHERE id = ?`, [b.solicitudId]);
+
+    const lista = await request(app.getHttpServer())
+      .get('/pagos/admin/por-conciliar')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(lista.status).toBe(200);
+    const filaA = lista.body.find((p: { id: string }) => p.id === a.pagoId);
+    const filaB = lista.body.find((p: { id: string }) => p.id === b.pagoId);
+    expect(filaA).toMatchObject({
+      estado: 'pendiente_reconciliacion_manual', monto: 101000, montoBase: 100000, tarifaServicio: 1000,
+      solicitudId: a.solicitudId, solicitudEliminada: false, origenConciliacion: 'disputa_mitad',
+      estadoAntesConciliacion: 'retenido', cobroConfirmado: 'si',
+    });
+    expect(filaA.clienteUsername).toContain('e2e_cli_cn');
+    expect(filaA.trabajadorUsername).toContain('e2e_trab_cn');
+    expect(filaA.contexto).toBeDefined();
+    expect(filaB).toMatchObject({ solicitudEliminada: true, cobroConfirmado: 'desconocido' });
+    const ids = lista.body.map((p: { createdAt: string }) => new Date(p.createdAt).getTime());
+    expect([...ids].sort((x, y) => x - y)).toEqual(ids);
+
+    const ok = await conciliar(adminToken, a.pagoId, cuerpoValido);
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({
+      id: a.pagoId, estado: 'conciliado', resultadoConciliacion: 'repartido',
+      montoDevueltoCliente: 50500, montoPagadoTrabajador: 50000, montoRetenidoObraRed: 500,
+      referenciaConciliacion: 'REF-123',
+    });
+    expect(ok.body.conciliadoPor).toContain('e2e_adm_cn');
+
+    const despues = await request(app.getHttpServer())
+      .get('/pagos/admin/por-conciliar')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(despues.body.some((p: { id: string }) => p.id === a.pagoId)).toBe(false);
+    expect(despues.body.some((p: { id: string }) => p.id === b.pagoId)).toBe(true);
+
+    // Segunda conciliación del mismo pago: 409 sin efectos.
+    expect((await conciliar(adminToken, a.pagoId, cuerpoValido)).status).toBe(409);
+
+    // Desglose admin refleja el resultado.
+    const desglose = await request(app.getHttpServer())
+      .get(`/pagos/admin/por-solicitud/${a.solicitudId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(desglose.body).toMatchObject({ estado: 'conciliado', resultadoConciliacion: 'repartido' });
+
+    // Notificaciones: cada parte ve solo su monto.
+    const notisCliente = await request(app.getHttpServer())
+      .get('/notificaciones')
+      .set('Authorization', `Bearer ${clienteToken}`);
+    const notiCli = notisCliente.body.find(
+      (n: { tipo: string; objectId: string }) => n.tipo === 'pago_conciliado' && n.objectId === a.pagoId,
+    );
+    expect(notiCli?.mensaje).toMatch(/50[.,]500/);
+    expect(notiCli?.mensaje).not.toContain('Devolución parcial');
+    const notisTrab = await request(app.getHttpServer())
+      .get('/notificaciones')
+      .set('Authorization', `Bearer ${trabajadorToken}`);
+    const notiTrab = notisTrab.body.find(
+      (n: { tipo: string; objectId: string }) => n.tipo === 'pago_conciliado' && n.objectId === a.pagoId,
+    );
+    expect(notiTrab?.mensaje).toMatch(/50[.,]000/);
+  });
+
+  it('un SALE_APPROVED sobre un pago conciliado como sin_cobro lo reabre; uno coherente no cambia nada', async () => {
+    const { pagoId } = await crearPagoPorConciliar('Reapertura por webhook.', {
+      estadoAntesConciliacion: 'sin_confirmar', boldReferenceId: 'ref-reabre-1',
+    });
+    const res = await conciliar(adminToken, pagoId, {
+      huboCobro: false, montoDevueltoCliente: 0, montoPagadoTrabajador: 0, montoRetenidoObraRed: 0,
+      nota: 'Bold no cobró.',
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.resultadoConciliacion).toBe('sin_cobro');
+
+    const rechazo = await enviarWebhook({ type: 'SALE_REJECTED', data: { payment_id: 'ref-reabre-1' } });
+    expect(rechazo.status).toBe(200);
+    expect((await dataSource.getRepository(Pago).findOne({ where: { id: pagoId } }))?.estado).toBe('conciliado');
+
+    const aprobado = await enviarWebhook({ type: 'SALE_APPROVED', data: { payment_id: 'ref-reabre-1' } });
+    expect(aprobado.status).toBe(200);
+    const pago = await dataSource.getRepository(Pago).findOne({ where: { id: pagoId } });
+    expect(pago?.estado).toBe('pendiente_reconciliacion_manual');
+    expect(pago?.conflictoWebhook).toBe('SALE_APPROVED');
+    expect(pago?.resultadoConciliacion).toBe('sin_cobro'); // se conserva hasta la nueva conciliación
+
+    const admins = await request(app.getHttpServer())
+      .get('/notificaciones')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(
+      admins.body.some((n: { tipo: string; objectId: string }) =>
+        n.tipo === 'pago_conflicto_webhook_admin' && n.objectId === pagoId),
+    ).toBe(true);
+
+    // Se puede conciliar de nuevo.
+    const de_nuevo = await conciliar(adminToken, pagoId, {
+      ...cuerpoValido, montoDevueltoCliente: 101000, montoPagadoTrabajador: 0, montoRetenidoObraRed: 0,
+    });
+    expect(de_nuevo.status).toBe(200);
+    expect(de_nuevo.body.resultadoConciliacion).toBe('reembolso_total');
   });
 });

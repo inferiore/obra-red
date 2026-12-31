@@ -89,6 +89,31 @@ describe("AdminSolicitudDetail", () => {
     expect(caja).toHaveTextContent(/Total.*189\.000/);
   });
 
+  it("muestra el resultado de la conciliación si el pago está conciliado", async () => {
+    pagoRespuesta = {
+      id: "pago-1",
+      estado: "conciliado",
+      metodo: "boton",
+      monto: 189000,
+      montoBase: 180000,
+      tarifaServicio: 9000,
+      resultadoConciliacion: "reembolso_total",
+      conciliadoPor: "admin",
+      conciliadoEn: "2026-12-30T10:00:00.000Z",
+      montoDevueltoCliente: 189000,
+      montoPagadoTrabajador: 0,
+      montoRetenidoObraRed: 0,
+      referenciaConciliacion: "REF-77",
+      notaConciliacion: "Devuelto desde Bold",
+    };
+    renderDetalle();
+    const caja = await screen.findByTestId("pago-conciliacion");
+    expect(caja).toHaveTextContent("Reembolso total al cliente");
+    expect(caja).toHaveTextContent("REF-77");
+    expect(caja).toHaveTextContent("Devuelto desde Bold");
+    expect(caja).toHaveTextContent("admin");
+  });
+
   it("muestra 'Sin pago registrado' cuando no hay pago", async () => {
     pagoRespuesta = null;
     renderDetalle();

@@ -23,6 +23,7 @@ import { ApiError } from "@/lib/apiClient";
 import { CancelarSolicitudDialog } from "@/components/CancelarSolicitudDialog";
 import { DatosCancelacion } from "@/components/DatosCancelacion";
 import { IntentosAbandonados } from "@/components/IntentosAbandonados";
+import { RESULTADO_CONCILIACION_LABELS } from "@/lib/conciliacion";
 import { hayPagoRetenido, puedeCancelarAdmin } from "@/lib/cancelacion";
 import { TIPOS_TRABAJO } from "@/types/solicitud";
 import type { Oferta } from "@/lib/ofertas";
@@ -240,6 +241,31 @@ const AdminSolicitudDetail = () => {
                           <span className="text-muted-foreground">Estado del pago</span>
                           <span data-testid="pago-estado">{pago.estado}</span>
                         </div>
+                        {pago.estado === "conciliado" && (
+                          <div className="mt-2 border-t pt-2 space-y-1" data-testid="pago-conciliacion">
+                            <p className="font-semibold">
+                              Conciliación: {pago.resultadoConciliacion ? RESULTADO_CONCILIACION_LABELS[pago.resultadoConciliacion] ?? pago.resultadoConciliacion : "—"}
+                            </p>
+                            <div className="flex justify-between">
+                              <span className="text-muted-foreground">Devuelto al cliente</span>
+                              <span>{formatCOP(pago.montoDevueltoCliente ?? 0)}</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-muted-foreground">Pagado al trabajador</span>
+                              <span>{formatCOP(pago.montoPagadoTrabajador ?? 0)}</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-muted-foreground">Retenido por ObraRed</span>
+                              <span>{formatCOP(pago.montoRetenidoObraRed ?? 0)}</span>
+                            </div>
+                            <p className="text-muted-foreground">
+                              Por {pago.conciliadoPor ?? "—"}
+                              {pago.conciliadoEn ? ` el ${new Date(pago.conciliadoEn).toLocaleString("es-CO")}` : ""}
+                            </p>
+                            {pago.referenciaConciliacion && <p>Referencia: {pago.referenciaConciliacion}</p>}
+                            {pago.notaConciliacion && <p>Nota: {pago.notaConciliacion}</p>}
+                          </div>
+                        )}
                       </>
                     ) : (
                       <p className="text-muted-foreground">Sin pago registrado</p>

@@ -22,6 +22,7 @@ import { OfertaEnriquecida, OfertasService } from '../ofertas/ofertas.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { UsersService } from '../users/users.service';
 import { PagosService } from '../pagos/pagos.service';
+import type { PagoEstado } from '../pagos/pago.entity';
 import {
   filtrarOfertasPara,
   puedeVerSolicitud,
@@ -59,6 +60,12 @@ function mensajesResolucionDisputa(
       };
   }
 }
+
+// Pagos que un admin concilia a mano: ni finalizar ni resolver una disputa los pisan.
+const ESTADOS_PAGO_EN_CONCILIACION: PagoEstado[] = [
+  'pendiente_reconciliacion_manual',
+  'conciliado',
+];
 
 @Injectable()
 export class SolicitudesService {
@@ -284,6 +291,12 @@ export class SolicitudesService {
     if (!pago) {
       this.logger.warn(
         `No hay un pago asociado a la solicitud ${solicitudId} para liberar al finalizar`,
+      );
+      return;
+    }
+    if (ESTADOS_PAGO_EN_CONCILIACION.includes(pago.estado)) {
+      this.logger.warn(
+        `El pago ${pago.id} está en conciliación (${pago.estado}): no se libera al finalizar`,
       );
       return;
     }
@@ -550,6 +563,7 @@ export class SolicitudesService {
         const pagosMovidos = await this.pagosService.moverAConciliacionPorCancelacion(
           manager,
           id,
+          'abandono',
         );
 
         actual.estado = 'publicado';
@@ -736,15 +750,23 @@ export class SolicitudesService {
       return;
     }
 
+    // Un pago ya en conciliación (o conciliado) lo cierra un admin a mano: la
+    // disputa no lo pisa.
+    if (ESTADOS_PAGO_EN_CONCILIACION.includes(pago.estado)) {
+      this.logger.warn(
+        `El pago ${pago.id} está en conciliación (${pago.estado}): la resolución de la disputa no lo modifica`,
+      );
+      return;
+    }
+
     if (resolucion === 'cliente') {
       if (pago.metodo === 'boton') {
         // Botón de pagos liquida directo a la cuenta de ObraRed — no hay
         // reembolso documentado contra Bold para este producto. El dinero
         // se devuelve a mano desde el panel de Bold.
-        await this.pagosService.marcarEstado(
-          pago.id,
-          'pendiente_reconciliacion_manual',
-        );
+        await this.pagosService.marcarParaConciliacion(pago, 'disputa_cliente', {
+          desde: [pago.estado],
+        });
       } else {
         await this.pagosService.reembolsar(
           pago.id,
@@ -752,10 +774,9 @@ export class SolicitudesService {
         );
       }
     } else if (resolucion === 'mitad') {
-      await this.pagosService.marcarEstado(
-        pago.id,
-        'pendiente_reconciliacion_manual',
-      );
+      await this.pagosService.marcarParaConciliacion(pago, 'disputa_mitad', {
+        desde: [pago.estado],
+      });
     } else {
       await this.pagosService.marcarEstado(pago.id, 'liberado');
     }

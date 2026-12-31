@@ -1,6 +1,6 @@
 # Spec: Conciliación manual de pagos en `pendiente_reconciliacion_manual`
 
-**Status:** approved
+**Status:** implemented
 **Date:** 2026-12-30
 **Area:** both
 

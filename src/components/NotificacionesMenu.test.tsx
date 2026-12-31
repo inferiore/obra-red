@@ -259,4 +259,26 @@ describe("NotificacionesMenu", () => {
       expect(screen.queryByTestId("dialog-progreso")).not.toBeInTheDocument();
     },
   );
+  it("admin: pago_conciliado navega al detalle admin de la solicitud", async () => {
+    useAuthStore.setState({
+      user: { username: "admin", name: "Admin", role: "admin" },
+      token: "fake-token",
+    });
+    setup([crearNotificacion({ tipo: "pago_conciliado", mensaje: "Pago conciliado", solicitudId: "sol-1" })]);
+
+    render(<NotificacionesMenu />);
+    clickNotificacion("Pago conciliado");
+
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith("/admin/solicitudes/sol-1"));
+  });
+
+  it("cliente: pago_conciliado abre el detalle de la solicitud", async () => {
+    useSolicitudesStore.setState({ solicitudes: [solicitud] });
+    setup([crearNotificacion({ tipo: "pago_conciliado", mensaje: "Pago conciliado" })]);
+
+    render(<NotificacionesMenu />);
+    clickNotificacion("Pago conciliado");
+
+    await waitFor(() => expect(screen.getByTestId("dialog-detalle")).toBeInTheDocument());
+  });
 });

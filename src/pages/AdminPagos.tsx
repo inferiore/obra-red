@@ -14,11 +14,15 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ConciliarPagoDialog } from "@/components/ConciliarPagoDialog";
+import { COBRO_LABELS, etiquetaOrigen, lineasContexto } from "@/lib/conciliacion";
 import { useToast } from "@/hooks/use-toast";
 import { ApiError } from "@/lib/apiClient";
 import {
   usePagosStore,
   type PagoEstado,
+  type PagoPorConciliar,
   type PagoPorResolver,
   type ResultadoManual,
 } from "@/store/pagosStore";
@@ -61,11 +65,15 @@ const AdminPagos = () => {
   const { toast } = useToast();
   const fetchPorResolver = usePagosStore((s) => s.fetchPorResolver);
   const resolverManual = usePagosStore((s) => s.resolverManual);
+  const fetchPorConciliar = usePagosStore((s) => s.fetchPorConciliar);
 
   const [pagos, setPagos] = useState<PagoPorResolver[]>([]);
   const [cargando, setCargando] = useState(true);
   const [pendiente, setPendiente] = useState<{ pago: PagoPorResolver; resultado: ResultadoManual } | null>(null);
   const [resolviendo, setResolviendo] = useState(false);
+  const [porConciliar, setPorConciliar] = useState<PagoPorConciliar[]>([]);
+  const [cargandoConciliar, setCargandoConciliar] = useState(true);
+  const [conciliando, setConciliando] = useState<PagoPorConciliar | null>(null);
 
   const cargar = useCallback(async () => {
     try {
@@ -81,8 +89,23 @@ const AdminPagos = () => {
     }
   }, [fetchPorResolver, toast]);
 
+  const cargarPorConciliar = useCallback(async () => {
+    try {
+      setPorConciliar(await fetchPorConciliar());
+    } catch (err) {
+      toast({
+        title: "No se pudo cargar la lista por conciliar",
+        description: err instanceof ApiError ? err.message : undefined,
+        variant: "destructive",
+      });
+    } finally {
+      setCargandoConciliar(false);
+    }
+  }, [fetchPorConciliar, toast]);
+
   useEffect(() => {
     cargar();
+    cargarPorConciliar();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -114,7 +137,7 @@ const AdminPagos = () => {
     } finally {
       setResolviendo(false);
       setPendiente(null);
-      await cargar();
+      await Promise.all([cargar(), cargarPorConciliar()]);
     }
   };
 
@@ -134,12 +157,25 @@ const AdminPagos = () => {
 
       <main className="container mx-auto px-4 py-6 md:py-10 space-y-4">
         <div>
-          <h1 className="text-2xl md:text-3xl font-bold">Pagos sin confirmar</h1>
+          <h1 className="text-2xl md:text-3xl font-bold">Pagos</h1>
           <p className="text-muted-foreground text-sm mt-1">
-            Pagos que llevan más de 10 minutos sin confirmación de Bold. Concilia contra el panel de
-            Bold antes de resolver; desde aquí nunca se mueve dinero en Bold.
+            Desde aquí nunca se mueve dinero en Bold; solo se registran las decisiones.
           </p>
         </div>
+
+        <Tabs defaultValue="sin-confirmar" className="space-y-4">
+          <TabsList>
+            <TabsTrigger value="sin-confirmar">Sin confirmar</TabsTrigger>
+            <TabsTrigger value="por-conciliar">
+              Por conciliar{!cargandoConciliar && ` (${porConciliar.length})`}
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="sin-confirmar" className="space-y-4">
+            <p className="text-muted-foreground text-sm">
+              Pagos que llevan más de 10 minutos sin confirmación de Bold. Concilia contra el panel de
+              Bold antes de resolver.
+            </p>
 
         {cargando ? (
           <div className="flex justify-center py-16">
@@ -225,7 +261,107 @@ const AdminPagos = () => {
             </CardContent>
           </Card>
         )}
+          </TabsContent>
+
+          <TabsContent value="por-conciliar" className="space-y-4">
+            <p className="text-muted-foreground text-sm">
+              Pagos que requieren una decisión humana sobre el dinero, del más antiguo al más nuevo.
+            </p>
+            {cargandoConciliar ? (
+              <div className="flex justify-center py-16">
+                <Loader2 className="animate-spin text-muted-foreground" />
+              </div>
+            ) : porConciliar.length === 0 ? (
+              <Card>
+                <CardContent className="py-16 text-center text-muted-foreground">
+                  No hay pagos por conciliar
+                </CardContent>
+              </Card>
+            ) : (
+              <Card>
+                <CardContent className="p-0 overflow-x-auto">
+                  <table className="w-full text-sm" data-testid="tabla-por-conciliar">
+                    <thead>
+                      <tr className="border-b text-left text-xs text-muted-foreground">
+                        <th className="p-3">Antigüedad</th>
+                        <th className="p-3">Origen</th>
+                        <th className="p-3">¿Bold cobró?</th>
+                        <th className="p-3">Monto</th>
+                        <th className="p-3">Referencias</th>
+                        <th className="p-3">Partes</th>
+                        <th className="p-3">Solicitud</th>
+                        <th className="p-3">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {porConciliar.map((p) => (
+                        <tr key={p.id} className="border-b last:border-0 align-top">
+                          <td className="p-3 whitespace-nowrap">{antiguedad(p.createdAt)}</td>
+                          <td className="p-3">
+                            <div className="font-medium">{etiquetaOrigen(p.origenConciliacion)}</div>
+                            {lineasContexto(p.contexto).map((linea) => (
+                              <div key={linea} className="text-xs text-muted-foreground">
+                                {linea}
+                              </div>
+                            ))}
+                          </td>
+                          <td className="p-3">
+                            <Badge variant={p.cobroConfirmado === "si" ? "default" : "secondary"}>
+                              {COBRO_LABELS[p.cobroConfirmado] ?? p.cobroConfirmado}
+                            </Badge>
+                          </td>
+                          <td className="p-3 whitespace-nowrap">
+                            <div className="font-medium">{formatCOP(p.monto)}</div>
+                            <div className="text-xs text-muted-foreground">
+                              Base: {formatCOP(p.montoBase)}
+                            </div>
+                            <div className="text-xs text-muted-foreground">
+                              Tarifa: {formatCOP(p.tarifaServicio)}
+                            </div>
+                          </td>
+                          <td className="p-3 text-xs break-all">
+                            <div>{METODO_LABELS[p.metodo] ?? p.metodo}</div>
+                            <div>Orden: {p.ordenId ?? "—"}</div>
+                            <div>Bold: {p.boldReferenceId ?? "—"}</div>
+                          </td>
+                          <td className="p-3">
+                            <div>Cliente: {p.clienteUsername}</div>
+                            <div>Trabajador: {p.trabajadorUsername}</div>
+                          </td>
+                          <td className="p-3">
+                            {p.solicitudEliminada ? (
+                              <span className="text-muted-foreground">Solicitud eliminada</span>
+                            ) : (
+                              <Link
+                                to={`/admin/solicitudes/${p.solicitudId}`}
+                                className="text-primary underline"
+                              >
+                                Ver solicitud
+                              </Link>
+                            )}
+                          </td>
+                          <td className="p-3">
+                            <Button size="sm" onClick={() => setConciliando(p)}>
+                              Registrar conciliación
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </CardContent>
+              </Card>
+            )}
+          </TabsContent>
+        </Tabs>
       </main>
+
+      <ConciliarPagoDialog
+        open={!!conciliando}
+        onOpenChange={(v) => !v && setConciliando(null)}
+        pago={conciliando}
+        onConciliado={cargarPorConciliar}
+      />
 
       <AlertDialog open={!!pendiente} onOpenChange={(v) => !v && !resolviendo && setPendiente(null)}>
         <AlertDialogContent>

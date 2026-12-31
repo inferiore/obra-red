@@ -16,7 +16,23 @@ export type PagoEstado =
   | 'retenido'
   | 'liberado'
   | 'reembolsado'
-  | 'pendiente_reconciliacion_manual';
+  | 'pendiente_reconciliacion_manual'
+  | 'conciliado';
+
+export type OrigenConciliacion =
+  | 'disputa_mitad'
+  | 'disputa_cliente'
+  | 'cancelacion'
+  | 'abandono'
+  | 'webhook_tras_cancelacion'
+  | 'conflicto_webhook'
+  | 'fallo_aceptar';
+
+export type ResultadoConciliacion =
+  | 'sin_cobro'
+  | 'reembolso_total'
+  | 'liberado_total'
+  | 'repartido';
 
 // Producto de Bold con el que se originó el pago — determina con qué llave
 // se verifica su webhook (ver verificar-firma-hmac.util.ts) y qué pasa en
@@ -84,6 +100,39 @@ export class Pago {
   // guarda de idempotencia: si ya está seteado, no se vuelve a avisar a admins.
   @Column({ type: 'varchar', nullable: true })
   eventoWebhookTrasCancelacion?: string | null;
+
+  // Por qué llegó a pendiente_reconciliacion_manual (se conserva el primero) y
+  // de qué estado venía (dice si Bold confirmó el cobro). Null en filas viejas.
+  @Column({ type: 'varchar', nullable: true })
+  origenConciliacion?: OrigenConciliacion | null;
+
+  @Column({ type: 'varchar', nullable: true })
+  estadoAntesConciliacion?: PagoEstado | null;
+
+  // Conciliación manual registrada por un admin (ver PagosService.conciliar).
+  @Column({ type: 'varchar', nullable: true })
+  conciliadoPor?: string | null;
+
+  @Column({ type: 'datetime', nullable: true })
+  conciliadoEn?: Date | null;
+
+  @Column({ type: 'varchar', nullable: true })
+  resultadoConciliacion?: ResultadoConciliacion | null;
+
+  @Column({ type: 'int', nullable: true })
+  montoDevueltoCliente?: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  montoPagadoTrabajador?: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  montoRetenidoObraRed?: number | null;
+
+  @Column({ type: 'varchar', nullable: true })
+  referenciaConciliacion?: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  notaConciliacion?: string | null;
 
   @CreateDateColumn()
   createdAt: Date;

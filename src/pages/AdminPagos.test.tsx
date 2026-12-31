@@ -4,10 +4,17 @@ import { MemoryRouter } from "react-router-dom";
 
 const fetchPorResolverMock = vi.fn();
 const resolverManualMock = vi.fn();
+const fetchPorConciliarMock = vi.fn();
+const conciliarMock = vi.fn();
 
 vi.mock("@/store/pagosStore", () => ({
   usePagosStore: (selector: (s: unknown) => unknown) =>
-    selector({ fetchPorResolver: fetchPorResolverMock, resolverManual: resolverManualMock }),
+    selector({
+      fetchPorResolver: fetchPorResolverMock,
+      resolverManual: resolverManualMock,
+      fetchPorConciliar: fetchPorConciliarMock,
+      conciliar: conciliarMock,
+    }),
 }));
 
 const toastMock = vi.fn();
@@ -56,6 +63,9 @@ describe("AdminPagos", () => {
   beforeEach(() => {
     fetchPorResolverMock.mockReset();
     resolverManualMock.mockReset();
+    fetchPorConciliarMock.mockReset();
+    fetchPorConciliarMock.mockResolvedValue([]);
+    conciliarMock.mockReset();
     toastMock.mockReset();
   });
 
@@ -134,5 +144,107 @@ describe("AdminPagos", () => {
       ),
     );
     await waitFor(() => expect(fetchPorResolverMock).toHaveBeenCalledTimes(2));
+  });
+  describe("pestaña Por conciliar", () => {
+    const porConciliar = (overrides = {}) => ({
+      ...pago({ estado: "pendiente_reconciliacion_manual" }),
+      solicitudEliminada: false,
+      updatedAt: new Date().toISOString(),
+      origenConciliacion: "cancelacion",
+      estadoAntesConciliacion: "retenido",
+      cobroConfirmado: "si",
+      contexto: { canceladaPor: "cliente1", canceladaRol: "cliente", motivoCancelacion: "cambio_de_planes" },
+      ...overrides,
+    });
+
+    const abrirPestana = async () => {
+      fireEvent.mouseDown(await screen.findByRole("tab", { name: /Por conciliar/ }), { button: 0 });
+    };
+
+    it("muestra el contador y lista origen, cobro, contexto y link", async () => {
+      fetchPorResolverMock.mockResolvedValue([]);
+      fetchPorConciliarMock.mockResolvedValue([porConciliar()]);
+      renderPage();
+
+      expect(await screen.findByRole("tab", { name: "Por conciliar (1)" })).toBeInTheDocument();
+      await abrirPestana();
+      expect(await screen.findByText("Cancelación de la solicitud")).toBeInTheDocument();
+      expect(screen.getByText(/Cancelada por cliente1/)).toBeInTheDocument();
+      expect(screen.getByText("Sí")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Ver solicitud" })).toHaveAttribute(
+        "href",
+        "/admin/solicitudes/sol-1",
+      );
+    });
+
+    it("solicitud eliminada: sin link", async () => {
+      fetchPorResolverMock.mockResolvedValue([]);
+      fetchPorConciliarMock.mockResolvedValue([porConciliar({ solicitudEliminada: true, origenConciliacion: null })]);
+      renderPage();
+      await abrirPestana();
+      expect(await screen.findByText("Solicitud eliminada")).toBeInTheDocument();
+      expect(screen.getByText("Origen desconocido")).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Ver solicitud" })).not.toBeInTheDocument();
+    });
+
+    it("estado vacío", async () => {
+      fetchPorResolverMock.mockResolvedValue([]);
+      renderPage();
+      await abrirPestana();
+      expect(await screen.findByText("No hay pagos por conciliar")).toBeInTheDocument();
+    });
+
+    it("concilia desde el diálogo, refetch y toast", async () => {
+      fetchPorResolverMock.mockResolvedValue([]);
+      fetchPorConciliarMock.mockResolvedValueOnce([porConciliar()]).mockResolvedValueOnce([]);
+      conciliarMock.mockResolvedValue({ id: "pago-1", estado: "conciliado" });
+      renderPage();
+      await abrirPestana();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Registrar conciliación" }));
+      const dialogo = await screen.findByRole("dialog");
+      fireEvent.change(within(dialogo).getByLabelText("Referencia (reembolso o transferencia) *"), {
+        target: { value: "REF-1" },
+      });
+      fireEvent.change(within(dialogo).getByLabelText("Nota interna *"), { target: { value: "ok" } });
+      fireEvent.click(within(dialogo).getByRole("button", { name: "Revisar" }));
+      fireEvent.click(await within(dialogo).findByRole("button", { name: "Confirmar y guardar" }));
+
+      await waitFor(() =>
+        expect(conciliarMock).toHaveBeenCalledWith("pago-1", {
+          huboCobro: true,
+          montoDevueltoCliente: 189000,
+          montoPagadoTrabajador: 0,
+          montoRetenidoObraRed: 0,
+          referencia: "REF-1",
+          nota: "ok",
+        }),
+      );
+      await waitFor(() => expect(fetchPorConciliarMock).toHaveBeenCalledTimes(2));
+      expect(toastMock).toHaveBeenCalledWith(expect.objectContaining({ title: "Conciliación registrada" }));
+    });
+
+    it("409: toast y refetch", async () => {
+      fetchPorResolverMock.mockResolvedValue([]);
+      fetchPorConciliarMock.mockResolvedValue([porConciliar({ origenConciliacion: "fallo_aceptar" })]);
+      conciliarMock.mockRejectedValue(new FakeApiError(409, "El pago ya fue conciliado"));
+      renderPage();
+      await abrirPestana();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Registrar conciliación" }));
+      const dialogo = await screen.findByRole("dialog");
+      fireEvent.change(within(dialogo).getByLabelText("Devuelto al cliente"), { target: { value: "189000" } });
+      fireEvent.change(within(dialogo).getByLabelText(/Referencia/), { target: { value: "R" } });
+      fireEvent.change(within(dialogo).getByLabelText("Nota interna *"), { target: { value: "n" } });
+      fireEvent.click(within(dialogo).getByRole("button", { name: "Revisar" }));
+      fireEvent.click(await within(dialogo).findByRole("button", { name: "Confirmar y guardar" }));
+
+      await waitFor(() =>
+        expect(toastMock).toHaveBeenCalledWith(
+          expect.objectContaining({ description: "El pago ya fue conciliado", variant: "destructive" }),
+        ),
+      );
+      await waitFor(() => expect(fetchPorConciliarMock).toHaveBeenCalledTimes(2));
+    });
   });
 });
