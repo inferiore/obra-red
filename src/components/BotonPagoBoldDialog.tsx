@@ -137,6 +137,9 @@ export const BotonPagoBoldDialog = ({
 
     const script = document.createElement("script");
     script.src = BOLD_SCRIPT_SRC;
+    // Sin este atributo Bold no renderiza nada: su librería solo procesa
+    // `script[data-bold-button]`. El valor es el estilo del botón (tema-tamaño).
+    script.setAttribute("data-bold-button", "dark-L");
     script.setAttribute("data-api-key", datos.apiKey);
     script.setAttribute("data-order-id", datos.orderId);
     script.setAttribute("data-currency", datos.currency || "COP");

@@ -170,6 +170,8 @@ describe("BotonPagoBoldDialog", () => {
     const script = contenedor.querySelector("script");
     expect(script).not.toBeNull();
     expect(script?.getAttribute("src")).toBe(BOLD_SCRIPT_SRC);
+    // La librería de Bold solo renderiza `script[data-bold-button]`.
+    expect(contenedor.querySelector("script[data-bold-button]")).toBe(script);
     expect(script?.getAttribute("data-api-key")).toBe("api-key-publica");
     expect(script?.getAttribute("data-order-id")).toBe("orden-abc");
     expect(script?.getAttribute("data-currency")).toBe("COP");
