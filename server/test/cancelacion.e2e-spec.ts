@@ -113,7 +113,7 @@ describe('Cancelación y abandono de solicitudes (e2e)', () => {
     }>;
 
   beforeAll(async () => {
-    fs.mkdirSync('./uploads', { recursive: true });
+    fs.mkdirSync(process.env.UPLOADS_DIR as string, { recursive: true });
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -130,7 +130,7 @@ describe('Cancelación y abandono de solicitudes (e2e)', () => {
   });
 
   afterAll(async () => {
-    for (const nombre of creados) fs.rmSync(`./uploads/${nombre}`, { force: true });
+    for (const nombre of creados) fs.rmSync(`${process.env.UPLOADS_DIR}/${nombre}`, { force: true });
     await app.close();
   });
 

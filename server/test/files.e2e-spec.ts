@@ -24,7 +24,7 @@ describe('/files (e2e)', () => {
   const creados: string[] = [];
 
   const http = () => request(app.getHttpServer());
-  const archivosEnDisco = () => new Set(fs.readdirSync('./uploads'));
+  const archivosEnDisco = () => new Set(fs.readdirSync(process.env.UPLOADS_DIR as string));
 
   const registrar = async (username: string, role: string) => {
     const res = await http()
@@ -48,7 +48,7 @@ describe('/files (e2e)', () => {
   };
 
   beforeAll(async () => {
-    fs.mkdirSync('./uploads', { recursive: true });
+    fs.mkdirSync(process.env.UPLOADS_DIR as string, { recursive: true });
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -77,7 +77,7 @@ describe('/files (e2e)', () => {
   });
 
   afterAll(async () => {
-    for (const nombre of creados) fs.rmSync(`./uploads/${nombre}`, { force: true });
+    for (const nombre of creados) fs.rmSync(`${process.env.UPLOADS_DIR}/${nombre}`, { force: true });
     await app.close();
   });
 
@@ -118,7 +118,7 @@ describe('/files (e2e)', () => {
     expect(res.status).toBe(201);
     const nombre = (res.body.path[0] as string).replace('/uploads/', '');
     creados.push(nombre);
-    expect(fs.existsSync(`./uploads/${nombre}`)).toBe(true);
+    expect(fs.existsSync(`${process.env.UPLOADS_DIR}/${nombre}`)).toBe(true);
 
     const lista = await http()
       .get(`/files?object=solicitud&objectId=${solicitudPublicada}`)

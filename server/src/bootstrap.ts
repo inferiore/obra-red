@@ -1,4 +1,5 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { uploadsDir } from './files/uploads-dir';
 import { json, static as serveStatic, urlencoded, Request } from 'express';
 
 // Histórico: este límite se subió a 50mb cuando fotos/evidencias se mandaban
@@ -22,7 +23,7 @@ export function configureApp(app: INestApplication): void {
     }),
   );
   app.use(urlencoded({ extended: true, limit: BODY_SIZE_LIMIT }));
-  app.use('/uploads', serveStatic('./uploads'));
+  app.use('/uploads', serveStatic(uploadsDir()));
   app.enableCors();
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
 }

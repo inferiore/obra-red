@@ -12,6 +12,7 @@ import * as path from 'path';
 import { Solicitud } from '../solicitudes/solicitud.entity';
 import { Oferta } from '../ofertas/oferta.entity';
 import { JwtPayload } from '../auth/jwt-payload.interface';
+import { uploadsDir } from './uploads-dir';
 import { POLITICA_FILES } from './files-policy';
 
 export type AccionFiles = 'listar' | 'subir';
@@ -103,7 +104,7 @@ export class FilesService {
   async deleteFiles(filenames: string[]) {
     const deletePromises = filenames.map((filename) =>
       fs.promises
-        .unlink(path.join('./uploads', path.basename(filename)))
+        .unlink(path.join(uploadsDir(), path.basename(filename)))
         .catch((err: NodeJS.ErrnoException) => {
           if (err.code !== 'ENOENT') throw err;
         }),
