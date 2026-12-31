@@ -33,6 +33,7 @@ import { ConciliarPagoDto } from './dto/conciliar-pago.dto';
 import { calcularTarifaServicio } from './tarifa-servicio.util';
 import { esCandidatoSinConfirmar } from './candidato-sin-confirmar.util';
 import { RealtimeService } from '../realtime/realtime.service';
+import type { ResultadoBoldEvento } from './bold-evento.entity';
 
 export interface PagoPorResolver {
   id: string;
@@ -574,7 +575,7 @@ export class PagosService {
     rawBody: Buffer | undefined,
     signatureHeader: string | undefined,
     payload: any,
-  ): Promise<void> {
+  ): Promise<{ resultado: ResultadoBoldEvento; pagoId: string | null }> {
     // Dos llaves posibles (API Pagos en Línea o Botón de pagos, cada una
     // firmando con la suya) — basta con que una valide. Si ninguna lo hace,
     // 401 igual que hoy.
@@ -593,7 +594,7 @@ export class PagosService {
 
     if (!paymentId && !ordenId) {
       this.logger.warn(`Webhook de Bold sin payment_id/reference identificable (type=${tipo})`);
-      return;
+      return { resultado: 'sin_identificador', pagoId: null };
     }
 
     let pago = paymentId
@@ -615,33 +616,34 @@ export class PagosService {
       this.logger.warn(
         `Webhook de Bold para un pago desconocido (payment_id=${paymentId}, reference=${ordenId})`,
       );
-      return;
+      return { resultado: 'pago_desconocido', pagoId: null };
     }
     // Pago ya conciliado por un admin: coherente → se ignora; contradictorio
     // → se reabre la conciliación.
+    const pagoId = pago.id;
     if (pago.estado === 'conciliado') {
       await this.manejarWebhookSobreConciliado(pago, tipo, paymentId);
-      return;
+      return { resultado: 'conciliado', pagoId };
     }
     // Solicitud cancelada o con soft delete: el webhook nunca reactiva nada.
     // Va antes del chequeo de terminales porque el pago de una solicitud
     // cancelada ya está en pendiente_reconciliacion_manual (terminal).
     if (await this.solicitudCancelada(pago.solicitudId)) {
       await this.manejarWebhookSolicitudCancelada(pago, tipo, paymentId);
-      return;
+      return { resultado: 'solicitud_cancelada', pagoId };
     }
     if (pago.resueltoManualmentePor) {
       await this.manejarWebhookTrasResolucionManual(pago, tipo, paymentId);
-      return;
+      return { resultado: 'tras_resolucion_manual', pagoId };
     }
     if (ESTADOS_TERMINALES.includes(pago.estado)) {
       // Idempotencia: ya se procesó un evento terminal para este pago.
-      return;
+      return { resultado: 'ya_terminal', pagoId };
     }
 
     if (tipo !== 'SALE_APPROVED' && tipo !== 'SALE_REJECTED') {
       this.logger.log(`Webhook de Bold ignorado (type=${tipo})`);
-      return;
+      return { resultado: 'tipo_ignorado', pagoId };
     }
 
     const { gano } = await this.aplicarResultado(
@@ -660,7 +662,9 @@ export class PagosService {
         // La cancelación se confirmó entre la lectura y el reclamo del pago.
         await this.manejarWebhookSolicitudCancelada(actual, tipo, paymentId);
       }
+      return { resultado: 'carrera_perdida', pagoId };
     }
+    return { resultado: 'aplicado', pagoId };
   }
 
   // Lógica única de SALE_APPROVED / SALE_REJECTED, usada por el webhook y por

@@ -625,7 +625,7 @@ describe('PagosService', () => {
           type: 'SALE_APPROVED',
           data: {},
         }),
-      ).resolves.toBeUndefined();
+      ).resolves.toEqual({ resultado: 'sin_identificador', pagoId: null });
       expect(pagosRepo.findOne).not.toHaveBeenCalled();
       expect(ofertasService.aceptar).not.toHaveBeenCalled();
     });
@@ -638,7 +638,7 @@ describe('PagosService', () => {
           type: 'SALE_APPROVED',
           data: { payment_id: 'ref-desconocida' },
         }),
-      ).resolves.toBeUndefined();
+      ).resolves.toEqual({ resultado: 'pago_desconocido', pagoId: null });
       expect(ofertasService.aceptar).not.toHaveBeenCalled();
     });
 
@@ -698,7 +698,7 @@ describe('PagosService', () => {
           type: 'SALE_APPROVED',
           data: { payment_id: 'ref-1' },
         }),
-      ).resolves.toBeUndefined();
+      ).resolves.toEqual({ resultado: 'aplicado', pagoId: 'pago-1' });
 
       expect(ofertasService.aceptar).toHaveBeenCalledWith('oferta-1');
       expect(pagosRepo.update).toHaveBeenCalledWith(
@@ -1199,7 +1199,7 @@ describe('PagosService', () => {
           mkPago({ estado, resueltoManualmentePor: 'admin1', resolucionManual: resolucion }),
         );
 
-        await expect(hook(tipo)).resolves.toBeUndefined();
+        await expect(hook(tipo)).resolves.toEqual({ resultado: 'tras_resolucion_manual', pagoId: 'pago-1' });
 
         expect(pagosRepo.update).toHaveBeenCalledWith(
           expect.objectContaining({ id: 'pago-1', estado: expect.anything() }),
@@ -1295,7 +1295,7 @@ describe('PagosService', () => {
         pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'pendiente_reconciliacion_manual', boldReferenceId: undefined }));
         solicitudesRepo.findOne.mockResolvedValue(solicitud);
 
-        await expect(hook('SALE_APPROVED', 'ref-nuevo')).resolves.toBeUndefined();
+        await expect(hook('SALE_APPROVED', 'ref-nuevo')).resolves.toEqual({ resultado: 'solicitud_cancelada', pagoId: 'pago-1' });
 
         expect(ofertasService.aceptar).not.toHaveBeenCalled();
         expect(pagosRepo.update).toHaveBeenCalledWith(
@@ -1888,7 +1888,7 @@ describe('PagosService', () => {
         pagosRepo.findOne.mockResolvedValue(conciliado());
         solicitudesRepo.findOne.mockResolvedValue({ id: 'solicitud-1', clienteUsername: 'c', estado: 'ejecucion' });
 
-        await expect(hook(tipo)).resolves.toBeUndefined();
+        await expect(hook(tipo)).resolves.toEqual({ resultado: 'conciliado', pagoId: 'pago-1' });
 
         expect(pagosRepo.update).not.toHaveBeenCalled();
         expect(notificacionesService.notificarAdmins).not.toHaveBeenCalled();

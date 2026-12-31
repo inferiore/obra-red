@@ -8,11 +8,12 @@ import { File } from '../files/files.entity';
 import { Notificacion } from '../notificaciones/notificacion.entity';
 import { Mensaje } from '../mensajes/mensaje.entity';
 import { Pago } from '../pagos/pago.entity';
+import { BoldEvento } from '../pagos/bold-evento.entity';
 
 export const AppDataSource = new DataSource({
   type: 'sqlite',
   database: process.env.DB_PATH ?? 'obrared.sqlite',
-  entities: [User, Solicitud, Oferta, Calificacion, File, Notificacion, Mensaje, Pago],
+  entities: [User, Solicitud, Oferta, Calificacion, File, Notificacion, Mensaje, Pago, BoldEvento],
   migrations: ['src/database/migrations/*.ts'],
   synchronize: false,
   // Keep the CLI datasource (migrations) consistent with the runtime

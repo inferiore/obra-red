@@ -20,6 +20,7 @@ import { NotificacionesModule } from './notificaciones/notificaciones.module';
 import { Mensaje } from './mensajes/mensaje.entity';
 import { MensajesModule } from './mensajes/mensajes.module';
 import { Pago } from './pagos/pago.entity';
+import { BoldEvento } from './pagos/bold-evento.entity';
 import { PagosModule } from './pagos/pagos.module';
 import { RealtimeModule } from './realtime/realtime.module';
 
@@ -39,6 +40,7 @@ import { RealtimeModule } from './realtime/realtime.module';
         Notificacion,
         Mensaje,
         Pago,
+        BoldEvento,
       ],
       migrations: ['dist/database/migrations/*.js'],
       // In-memory DB (e2e tests) has no migrations to run against, so build

@@ -7,7 +7,9 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
+  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import type { Request } from 'express';
@@ -16,6 +18,7 @@ import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { JwtPayload } from '../auth/jwt-payload.interface';
 import { PagosService } from './pagos.service';
+import { BoldEventosService } from './bold-eventos.service';
 import { CrearIntentoDto } from './dto/crear-intento.dto';
 import { EjecutarPagoDto } from './dto/ejecutar-pago.dto';
 import { ResolverManualDto } from './dto/resolver-manual.dto';
@@ -24,7 +27,10 @@ import { CrearPagoBotonDto } from './dto/crear-pago-boton.dto';
 
 @Controller('pagos')
 export class PagosController {
-  constructor(private readonly pagosService: PagosService) {}
+  constructor(
+    private readonly pagosService: PagosService,
+    private readonly boldEventos: BoldEventosService,
+  ) {}
 
   @UseGuards(JwtAuthGuard)
   @Post('intentos')
@@ -122,7 +128,33 @@ export class PagosController {
     @Req() req: Request,
     @Headers('x-bold-signature') signature: string,
   ): Promise<{ ok: true }> {
-    await this.pagosService.procesarWebhook(req.rawBody, signature, req.body);
+    // Se guarda tal cual llegó ANTES de procesarlo (incluso con firma
+    // inválida), y luego se anota cómo terminó. Ver bold-evento.entity.ts.
+    const eventoId = await this.boldEventos.registrar(req.rawBody, signature, req.body);
+    try {
+      const { resultado, pagoId } = await this.pagosService.procesarWebhook(
+        req.rawBody,
+        signature,
+        req.body,
+      );
+      await this.boldEventos.cerrar(eventoId, { resultado, pagoId, firmaValida: true });
+    } catch (err) {
+      const firmaInvalida = err instanceof UnauthorizedException;
+      await this.boldEventos.cerrar(eventoId, {
+        resultado: firmaInvalida ? 'firma_invalida' : 'error',
+        firmaValida: !firmaInvalida,
+        error: (err as Error).message,
+      });
+      throw err;
+    }
     return { ok: true };
+  }
+
+  // Bitácora de los POST recibidos en el webhook (para pruebas y auditoría).
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Get('admin/bold-eventos')
+  listarBoldEventos(@Query('limite') limite?: string) {
+    return this.boldEventos.listar(limite ? Number(limite) || 50 : 50);
   }
 }

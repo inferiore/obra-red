@@ -6,6 +6,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { Pago } from '../src/pagos/pago.entity';
+import { BoldEvento } from '../src/pagos/bold-evento.entity';
 
 // Prueba el pipeline HTTP real de bootstrap.ts (json({ verify: ... }) +
 // req.rawBody) junto con PagosController/PagosService — los tests unitarios
@@ -156,6 +157,19 @@ describe('POST /pagos/webhook (e2e)', () => {
       .get(`/solicitudes/${solicitudId}`)
       .set('Authorization', `Bearer ${clienteToken}`);
     expect(solicitud.body.estado).toBe('ejecucion');
+
+    // Bitácora: el POST quedó guardado tal cual llegó, con su resultado.
+    const evento = await dataSource
+      .getRepository(BoldEvento)
+      .findOne({ where: { paymentId: 'ref-sale-approved-1' } });
+    expect(evento).toMatchObject({
+      tipo: 'SALE_APPROVED',
+      cuerpo: rawBody,
+      firma,
+      firmaValida: true,
+      resultado: 'aplicado',
+      pagoId,
+    });
   });
 
   it('rechaza con 401 un webhook con firma inválida y no toca el pago', async () => {
@@ -180,6 +194,17 @@ describe('POST /pagos/webhook (e2e)', () => {
 
     const pago = await dataSource.getRepository(Pago).findOne({ where: { id: pagoId } });
     expect(pago?.estado).toBe('pendiente');
+
+    // Aun con firma inválida, el POST queda en la bitácora.
+    const evento = await dataSource
+      .getRepository(BoldEvento)
+      .findOne({ where: { paymentId: 'ref-firma-mala-1' } });
+    expect(evento).toMatchObject({
+      cuerpo: rawBody,
+      firmaValida: false,
+      resultado: 'firma_invalida',
+      pagoId: null,
+    });
   });
 
   it('rechaza con 401 si el body fue alterado después de firmarlo', async () => {

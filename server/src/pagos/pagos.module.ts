@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Pago } from './pago.entity';
+import { BoldEvento } from './bold-evento.entity';
+import { BoldEventosService } from './bold-eventos.service';
 import { Oferta } from '../ofertas/oferta.entity';
 import { Solicitud } from '../solicitudes/solicitud.entity';
 import { OfertasModule } from '../ofertas/ofertas.module';
@@ -16,13 +18,14 @@ import { RealtimeModule } from '../realtime/realtime.module';
 @Module({
   imports: [
     RealtimeModule,
-    TypeOrmModule.forFeature([Pago, Oferta, Solicitud]),
+    TypeOrmModule.forFeature([Pago, Oferta, Solicitud, BoldEvento]),
     OfertasModule,
     NotificacionesModule,
   ],
   controllers: [PagosController],
   providers: [
     PagosService,
+    BoldEventosService,
     MonitoreoPagosJob,
     { provide: PAYMENT_PROVIDER, useClass: BoldPaymentProvider },
     { provide: BOTON_PAGO_ADAPTER, useClass: BotonPagoAdapter },
