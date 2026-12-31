@@ -52,6 +52,7 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { CancelarSolicitudDialog } from "@/components/CancelarSolicitudDialog";
+import { RetornoPagoBoldDialog } from "@/components/RetornoPagoBoldDialog";
 import { DatosCancelacion } from "@/components/DatosCancelacion";
 import { useAuthStore } from "@/store/authStore";
 import { useSolicitudesStore } from "@/store/solicitudesStore";
@@ -773,6 +774,8 @@ const Dashboard = () => {
         modo="abandonar"
         hayPago
       />
+
+      <RetornoPagoBoldDialog onAprobado={() => fetchAllSolicitudes()} />
     </div>
   );
 };

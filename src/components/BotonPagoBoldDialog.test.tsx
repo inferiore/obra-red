@@ -179,6 +179,10 @@ describe("BotonPagoBoldDialog", () => {
     expect(script?.getAttribute("data-integrity-signature")).toBe("firma-123");
     expect(script?.getAttribute("data-description")).toBe("Pago por Reparar tubería con fuga");
     expect(script?.getAttribute("data-render-mode")).toBe("embedded");
+    // jsdom corre en http://: sin https Bold no acepta redirection-url.
+    expect(script?.hasAttribute("data-redirection-url")).toBe(false);
+    // Mapeo orderId -> pagoId para retomar el seguimiento al volver de Bold.
+    expect(sessionStorage.getItem("obrared:bold-orden:orden-abc")).toBe("pago-1");
 
     // jsdom no ejecuta scripts externos por defecto: no debe haberse hecho
     // ninguna petición de red real a Bold.

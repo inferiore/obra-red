@@ -27,6 +27,7 @@ import { ApiError } from "@/lib/apiClient";
 import { usePagosStore, type DatosBotonPago } from "@/store/pagosStore";
 import { usePagoEnTiempoReal } from "@/hooks/usePagoEnTiempoReal";
 import { AvisoSinConexionRealtime } from "@/components/AvisoSinConexionRealtime";
+import { guardarOrdenBold, urlRetornoBold } from "@/lib/retornoBold";
 import type { Solicitud } from "@/types/solicitud";
 import type { Oferta } from "@/lib/ofertas";
 import { TIPOS_TRABAJO } from "@/types/solicitud";
@@ -147,6 +148,11 @@ export const BotonPagoBoldDialog = ({
     script.setAttribute("data-integrity-signature", datos.integritySignature);
     script.setAttribute("data-description", datos.description);
     script.setAttribute("data-render-mode", "embedded");
+    // Al terminar, Bold redirige la pestaña a esta URL (con bold-order-id);
+    // RetornoPagoBoldDialog, en el Dashboard, retoma el seguimiento del pago.
+    const urlRetorno = urlRetornoBold(window.location.origin);
+    if (urlRetorno) script.setAttribute("data-redirection-url", urlRetorno);
+    guardarOrdenBold(datos.orderId, datos.pagoId);
     contenedor.appendChild(script);
 
     return () => {
