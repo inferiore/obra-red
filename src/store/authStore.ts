@@ -17,9 +17,12 @@ interface SessionUser {
   email?: string;
   telefono?: string;
   direccion?: string;
+  notificacionesEmail?: boolean;
 }
 
-export type ProfileUpdate = Partial<Pick<SessionUser, "name" | "email" | "telefono" | "direccion">>;
+export type ProfileUpdate = Partial<
+  Pick<SessionUser, "name" | "email" | "telefono" | "direccion" | "notificacionesEmail">
+>;
 
 interface ApiUser {
   username: string;
@@ -28,6 +31,7 @@ interface ApiUser {
   email?: string | null;
   telefono?: string | null;
   direccion?: string | null;
+  notificacionesEmail?: boolean;
 }
 
 const toSessionUser = (u: ApiUser): SessionUser => ({
@@ -37,6 +41,7 @@ const toSessionUser = (u: ApiUser): SessionUser => ({
   email: u.email ?? undefined,
   telefono: u.telefono ?? undefined,
   direccion: u.direccion ?? undefined,
+  notificacionesEmail: u.notificacionesEmail ?? true,
 });
 
 const errorMessage = (e: unknown) => (e instanceof ApiError ? e.message : "Error de conexión con el servidor");

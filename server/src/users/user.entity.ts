@@ -75,6 +75,10 @@ export class User {
   @Column({ type: 'boolean', default: false })
   verificado: boolean;
 
+  // Interruptor global de correos de notificación (aplica a todos los roles).
+  @Column({ type: 'boolean', default: true })
+  notificacionesEmail: boolean;
+
   @CreateDateColumn()
   createdAt: Date;
 }

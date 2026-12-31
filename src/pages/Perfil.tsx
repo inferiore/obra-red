@@ -33,6 +33,7 @@ import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { useAuthStore } from "@/store/authStore";
+import { useToast } from "@/hooks/use-toast";
 import { useSolicitudesStore } from "@/store/solicitudesStore";
 import { EstadoBadge } from "@/components/EstadoBadge";
 import { TIPOS_TRABAJO, type Solicitud } from "@/types/solicitud";
@@ -146,11 +147,13 @@ const TrabajoMini = ({ s }: { s: Solicitud }) => (
 const Perfil = () => {
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
+  const updateProfile = useAuthStore((s) => s.updateProfile);
+  const { toast } = useToast();
   const solicitudes = useSolicitudesStore((s) => s.solicitudes);
   const fetchAll = useSolicitudesStore((s) => s.fetchAll);
   const porUsuario = useSolicitudesStore((s) => s.porUsuario);
   const navigate = useNavigate();
-  const [notifEmail, setNotifEmail] = useState(true);
+  const [notifEmailPendiente, setNotifEmailPendiente] = useState<boolean | null>(null);
   const [notifPush, setNotifPush] = useState(true);
   const [editOpen, setEditOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
@@ -162,6 +165,22 @@ const Perfil = () => {
   const isCliente = user?.role === "cliente";
   const isTrabajador = user?.role === "trabajador";
   const username = user?.username ?? "";
+
+  // Valor optimista mientras se guarda; si falla se limpia y vuelve al valor del store.
+  const notifEmail = notifEmailPendiente ?? user?.notificacionesEmail ?? true;
+
+  const handleNotifEmail = async (value: boolean) => {
+    setNotifEmailPendiente(value);
+    const res = await updateProfile({ notificacionesEmail: value });
+    setNotifEmailPendiente(null);
+    if (!res.ok) {
+      toast({
+        title: "No se pudo guardar",
+        description: res.error ?? "Intenta de nuevo.",
+        variant: "destructive",
+      });
+    }
+  };
 
   const handleLogout = () => {
     logout();
@@ -470,9 +489,13 @@ const Perfil = () => {
                       <CardContent className="space-y-2 text-sm">
                         <div className="flex items-center justify-between">
                           <span>Correo electrónico</span>
-                          <Badge className="bg-success/10 text-success border-success/20">
-                            Verificado
-                          </Badge>
+                          {user.email ? (
+                            <Badge className="bg-success/10 text-success border-success/20">
+                              Registrado
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline">Sin registrar</Badge>
+                          )}
                         </div>
                         <div className="flex items-center justify-between">
                           <span>Teléfono</span>
@@ -702,7 +725,11 @@ const Perfil = () => {
                         Resumen y nuevas oportunidades.
                       </p>
                     </div>
-                    <Switch checked={notifEmail} onCheckedChange={setNotifEmail} />
+                    <Switch
+                      checked={notifEmail}
+                      onCheckedChange={handleNotifEmail}
+                      aria-label="Notificaciones por correo electrónico"
+                    />
                   </div>
                   <Separator />
                   <div className="flex items-center justify-between">

@@ -1,4 +1,4 @@
-import { IsArray, IsIn, IsInt, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsArray, IsEmail, IsIn, IsInt, IsOptional, IsString, MinLength } from 'class-validator';
 import type { UserRole } from '../../users/user.entity';
 
 export class RegisterDto {
@@ -17,7 +17,7 @@ export class RegisterDto {
   @IsIn(['cliente', 'trabajador', 'admin'])
   role: UserRole;
 
-  @IsOptional() @IsString() email?: string;
+  @IsOptional() @IsEmail() email?: string;
   @IsOptional() @IsString() telefono?: string;
   @IsOptional() @IsString() documento?: string;
 

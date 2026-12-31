@@ -29,7 +29,13 @@ export class UsersService {
 
   async updateProfile(
     username: string,
-    data: { name?: string; email?: string; telefono?: string; direccion?: string },
+    data: {
+      name?: string;
+      email?: string;
+      telefono?: string;
+      direccion?: string;
+      notificacionesEmail?: boolean;
+    },
   ): Promise<User> {
     const user = await this.findByUsername(username);
     if (!user) throw new NotFoundException('Usuario no encontrado');

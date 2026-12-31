@@ -112,6 +112,11 @@ jobs:
           FEATURE_BOTON_PAGOS: ${{ vars.FEATURE_BOTON_PAGOS }}
           MONITOREO_PAGOS_ACTIVO: ${{ vars.MONITOREO_PAGOS_ACTIVO }}
           TARIFA_SERVICIO_PORCENTAJE: ${{ vars.TARIFA_SERVICIO_PORCENTAJE }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          EMAIL_ACTIVO: ${{ vars.EMAIL_ACTIVO }}
+          EMAIL_REMITENTE: ${{ vars.EMAIL_REMITENTE }}
+          APP_URL: ${{ vars.APP_URL }}
+          EMAIL_REDIRIGIR_A: ${{ vars.EMAIL_REDIRIGIR_A }}
         run: |
           mkdir -p ~/.ssh
           echo "$SSH_KEY" > ~/.ssh/deploy_key
@@ -134,6 +139,11 @@ jobs:
           NEW_FEATURE_BOTON="$FEATURE_BOTON_PAGOS"
           NEW_MONITOREO="$MONITOREO_PAGOS_ACTIVO"
           NEW_TARIFA="$TARIFA_SERVICIO_PORCENTAJE"
+          NEW_RESEND_KEY="$RESEND_API_KEY"
+          NEW_EMAIL_ACTIVO="$EMAIL_ACTIVO"
+          NEW_EMAIL_REMITENTE="$EMAIL_REMITENTE"
+          NEW_APP_URL="$APP_URL"
+          NEW_EMAIL_REDIRIGIR="$EMAIL_REDIRIGIR_A"
           if [ -n "\$NEW_IDENTITY" ]; then
             grep -v '^BOLD_IDENTITY_KEY=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
             mv "\$ENV_FILE.tmp" "\$ENV_FILE"
@@ -168,6 +178,31 @@ jobs:
             grep -v '^TARIFA_SERVICIO_PORCENTAJE=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
             mv "\$ENV_FILE.tmp" "\$ENV_FILE"
             echo "TARIFA_SERVICIO_PORCENTAJE=\$NEW_TARIFA" >> "\$ENV_FILE"
+          fi
+          if [ -n "\$NEW_RESEND_KEY" ]; then
+            grep -v '^RESEND_API_KEY=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
+            mv "\$ENV_FILE.tmp" "\$ENV_FILE"
+            echo "RESEND_API_KEY=\$NEW_RESEND_KEY" >> "\$ENV_FILE"
+          fi
+          if [ -n "\$NEW_EMAIL_ACTIVO" ]; then
+            grep -v '^EMAIL_ACTIVO=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
+            mv "\$ENV_FILE.tmp" "\$ENV_FILE"
+            echo "EMAIL_ACTIVO=\$NEW_EMAIL_ACTIVO" >> "\$ENV_FILE"
+          fi
+          if [ -n "\$NEW_EMAIL_REMITENTE" ]; then
+            grep -v '^EMAIL_REMITENTE=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
+            mv "\$ENV_FILE.tmp" "\$ENV_FILE"
+            echo "EMAIL_REMITENTE=\$NEW_EMAIL_REMITENTE" >> "\$ENV_FILE"
+          fi
+          if [ -n "\$NEW_APP_URL" ]; then
+            grep -v '^APP_URL=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
+            mv "\$ENV_FILE.tmp" "\$ENV_FILE"
+            echo "APP_URL=\$NEW_APP_URL" >> "\$ENV_FILE"
+          fi
+          if [ -n "\$NEW_EMAIL_REDIRIGIR" ]; then
+            grep -v '^EMAIL_REDIRIGIR_A=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
+            mv "\$ENV_FILE.tmp" "\$ENV_FILE"
+            echo "EMAIL_REDIRIGIR_A=\$NEW_EMAIL_REDIRIGIR" >> "\$ENV_FILE"
           fi
           EOF
           # El servidor solo baja las imágenes ya compiladas, nunca las arma.

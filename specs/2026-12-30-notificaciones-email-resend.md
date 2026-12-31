@@ -1,6 +1,6 @@
 # Spec: Notificaciones por correo electrónico (Resend detrás de una capa `EmailProvider`)
 
-**Status:** approved
+**Status:** implemented
 **Date:** 2026-12-30
 **Area:** both (backend principal; frontend mínimo en `Perfil.tsx`: preferencia de correo y badge de email)
 
