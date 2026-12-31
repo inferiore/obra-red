@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useEventoRealtime } from "@/hooks/useRealtime";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -115,6 +116,17 @@ const AdminSolicitudDetail = () => {
       .catch(() => setPago(null))
       .finally(() => setPagoCargado(true));
   }, [id, fetchPagoAdmin]);
+
+  // Refresco silencioso (sin spinner) por señales en tiempo real de esta solicitud.
+  useEventoRealtime("solicitud:actualizada", (p) => {
+    if (!id || p.solicitudId !== id) return;
+    Promise.all([fetchOne(id), fetchOfertas(id)]).catch(() => {});
+    fetchPagoAdmin(id).then((x) => setPago(x ?? null)).catch(() => {});
+  });
+  useEventoRealtime("pago:estado", (p) => {
+    if (!id || p.solicitudId !== id) return;
+    fetchPagoAdmin(id).then((x) => setPago(x ?? null)).catch(() => {});
+  });
 
   const handleResolver = async (
     resolucion: "reanudar" | "trabajador" | "cliente" | "mitad"

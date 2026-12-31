@@ -25,7 +25,8 @@ import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { ApiError } from "@/lib/apiClient";
 import { usePagosStore, type DatosBotonPago } from "@/store/pagosStore";
-import { usePagoPolling } from "@/hooks/usePagoPolling";
+import { usePagoEnTiempoReal } from "@/hooks/usePagoEnTiempoReal";
+import { AvisoSinConexionRealtime } from "@/components/AvisoSinConexionRealtime";
 import type { Solicitud } from "@/types/solicitud";
 import type { Oferta } from "@/lib/ofertas";
 import { TIPOS_TRABAJO } from "@/types/solicitud";
@@ -150,7 +151,7 @@ export const BotonPagoBoldDialog = ({
     };
   }, [step, datos]);
 
-  const { tardando, sinConfirmar } = usePagoPolling({
+  const { tardando, sinConfirmar } = usePagoEnTiempoReal({
     activo: step === "procesando",
     pagoId,
     onAprobado: () => {
@@ -169,7 +170,7 @@ export const BotonPagoBoldDialog = ({
   // El clic en el botón embebido de Bold abre su propio checkout; desde
   // aquí no sabemos si el cliente completó el pago dentro de esa UI, así
   // que simplemente empezamos a esperar la confirmación real (el webhook de
-  // Bold, reflejado en GET /pagos/:id/estado vía usePagoPolling).
+  // Bold, reflejado en GET /pagos/:id/estado vía usePagoEnTiempoReal).
   const handleClicBotonBold = () => {
     if (!pagoId) return;
     setStep("procesando");
@@ -304,6 +305,7 @@ export const BotonPagoBoldDialog = ({
               </p>
               )
             )}
+            <AvisoSinConexionRealtime />
           </div>
         )}
 

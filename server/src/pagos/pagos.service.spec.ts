@@ -18,6 +18,7 @@ import { OfertasService } from '../ofertas/ofertas.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { PAYMENT_PROVIDER } from './payment-provider.interface';
 import { BOTON_PAGO_ADAPTER } from './boton-pago.adapter';
+import { RealtimeService } from '../realtime/realtime.service';
 
 describe('PagosService', () => {
   let service: PagosService;
@@ -44,6 +45,7 @@ describe('PagosService', () => {
   let ofertasService: { aceptar: jest.Mock };
   let notificacionesService: { crear: jest.Mock; notificarAdmins: jest.Mock };
   let configService: { get: jest.Mock };
+  let realtime: { emitirA: jest.Mock; emitirAAdmins: jest.Mock };
 
   const diasAtras = (dias: number) => {
     const fecha = new Date();
@@ -81,6 +83,8 @@ describe('PagosService', () => {
     };
     configService = { get: jest.fn().mockReturnValue('true') };
 
+    realtime = { emitirA: jest.fn(), emitirAAdmins: jest.fn() };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PagosService,
@@ -92,6 +96,7 @@ describe('PagosService', () => {
         { provide: OfertasService, useValue: ofertasService },
         { provide: NotificacionesService, useValue: notificacionesService },
         { provide: ConfigService, useValue: configService },
+        { provide: RealtimeService, useValue: realtime },
       ],
     }).compile();
 
@@ -1403,6 +1408,7 @@ describe('PagosService', () => {
       pagosRepo.findOne.mockResolvedValue(mkPago({ estado: 'pendiente' }));
       solicitudesRepo.findOne
         .mockResolvedValueOnce({ id: 'solicitud-1', clienteUsername: 'cliente1', estado: 'publicado' }) // chequeo previo
+        .mockResolvedValueOnce({ id: 'solicitud-1', clienteUsername: 'cliente1', estado: 'publicado' }) // emitirEstadoPago (marcarParaConciliacion)
         .mockResolvedValueOnce(solicitudSoftDeleted); // tras fallar aceptar
       ofertasService.aceptar.mockRejectedValue(new NotFoundException('Solicitud no encontrada'));
 
@@ -1961,6 +1967,87 @@ describe('PagosService', () => {
       await hook('SALE_REJECTED');
 
       expect(pagosRepo.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('tiempo real (pago:estado)', () => {
+    const pagoEn = (estado: string) => ({
+      id: 'pago-1',
+      solicitudId: 'solicitud-1',
+      ofertaId: 'oferta-1',
+      estado,
+    });
+
+    beforeEach(() => {
+      solicitudesRepo.findOne.mockResolvedValue({ id: 'solicitud-1', clienteUsername: 'cliente1' });
+    });
+
+    it('emitirEstadoPago envía ids + estado al cliente del pago y a admins', async () => {
+      pagosRepo.findOne.mockResolvedValue(pagoEn('retenido'));
+
+      await service.emitirEstadoPago('pago-1');
+
+      const payload = { pagoId: 'pago-1', solicitudId: 'solicitud-1', estado: 'retenido' };
+      expect(realtime.emitirA).toHaveBeenCalledTimes(1);
+      expect(realtime.emitirA).toHaveBeenCalledWith('cliente1', 'pago:estado', payload);
+      expect(realtime.emitirAAdmins).toHaveBeenCalledWith('pago:estado', payload);
+    });
+
+    it('emitirEstadoPago nunca lanza (error de BD)', async () => {
+      pagosRepo.findOne.mockRejectedValue(new Error('db'));
+
+      await expect(service.emitirEstadoPago('pago-1')).resolves.toBeUndefined();
+      expect(realtime.emitirA).not.toHaveBeenCalled();
+    });
+
+    it('marcarEstado emite el nuevo estado', async () => {
+      pagosRepo.findOne.mockResolvedValue(pagoEn('retenido'));
+      pagosRepo.save.mockImplementation((p) => {
+        pagosRepo.findOne.mockResolvedValue({ ...p });
+        return Promise.resolve(p);
+      });
+
+      await service.marcarEstado('pago-1', 'liberado');
+
+      expect(realtime.emitirA).toHaveBeenCalledWith('cliente1', 'pago:estado', {
+        pagoId: 'pago-1',
+        solicitudId: 'solicitud-1',
+        estado: 'liberado',
+      });
+    });
+
+    it('el webhook SALE_REJECTED emite pago:estado rechazado', async () => {
+      pagosRepo.findOne
+        .mockResolvedValueOnce(pagoEn('pendiente'))
+        .mockResolvedValue(pagoEn('rechazado'));
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+        estado: 'publicado',
+      });
+
+      await service.procesarWebhook(Buffer.from('{}'), 'firma', {
+        type: 'SALE_REJECTED',
+        data: { payment_id: 'ref-1' },
+      });
+
+      expect(realtime.emitirA).toHaveBeenCalledWith(
+        'cliente1',
+        'pago:estado',
+        expect.objectContaining({ estado: 'rechazado' }),
+      );
+    });
+
+    it('marcarParaConciliacion con manager (transacción abierta) no emite', async () => {
+      const manager = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+
+      const ok = await service.marcarParaConciliacion(pagoEn('retenido') as any, 'cancelacion', {
+        desde: ['retenido'],
+        manager: manager as any,
+      });
+
+      expect(ok).toBe(true);
+      expect(realtime.emitirA).not.toHaveBeenCalled();
     });
   });
 });

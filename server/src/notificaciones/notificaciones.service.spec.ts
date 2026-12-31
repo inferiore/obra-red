@@ -6,6 +6,7 @@ import { NotificacionesService } from './notificaciones.service';
 import { Notificacion } from './notificacion.entity';
 import { User } from '../users/user.entity';
 import { EMAIL_PROVIDER } from '../email/email-provider.interface';
+import { RealtimeService } from '../realtime/realtime.service';
 
 describe('NotificacionesService', () => {
   let service: NotificacionesService;
@@ -18,6 +19,7 @@ describe('NotificacionesService', () => {
 
   let usersRepo: { find: jest.Mock; findOne: jest.Mock };
   let emailProvider: { enviar: jest.Mock };
+  let realtime: { emitirA: jest.Mock; emitirAAdmins: jest.Mock };
   let env: Record<string, string | undefined>;
 
   beforeEach(async () => {
@@ -31,6 +33,8 @@ describe('NotificacionesService', () => {
       findOne: jest.fn(),
     };
 
+    realtime = { emitirA: jest.fn(), emitirAAdmins: jest.fn() };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         NotificacionesService,
@@ -38,6 +42,7 @@ describe('NotificacionesService', () => {
         { provide: getRepositoryToken(User), useValue: usersRepo },
         { provide: EMAIL_PROVIDER, useValue: emailProvider },
         { provide: ConfigService, useValue: { get: (k: string) => env[k] } },
+        { provide: RealtimeService, useValue: realtime },
       ],
     }).compile();
 
@@ -260,6 +265,38 @@ describe('NotificacionesService', () => {
       expect(arg.para).toBe('prueba@x.co');
       expect(arg.asunto).toContain('c@x.co');
       expect(arg.texto).toContain('c@x.co');
+    });
+  });
+
+  describe('tiempo real (notificacion:nueva)', () => {
+    it('crear emite la notificación guardada solo a su dueño', async () => {
+      const resultado = await service.crear('cliente1', 'nueva_oferta', 'msg', 'solicitud-1');
+
+      expect(realtime.emitirA).toHaveBeenCalledTimes(1);
+      expect(realtime.emitirA).toHaveBeenCalledWith('cliente1', 'notificacion:nueva', resultado);
+      expect(realtime.emitirAAdmins).not.toHaveBeenCalled();
+    });
+
+    it('notificarAdmins emite a cada admin su propia notificación (sin el excluido)', async () => {
+      usersRepo.find.mockResolvedValue([{ username: 'adm1' }, { username: 'adm2' }]);
+
+      await service.notificarAdmins('pago_sin_confirmar_admin', 'msg', 's1', 'pago', 'p1', 'adm2');
+
+      expect(realtime.emitirA).toHaveBeenCalledTimes(1);
+      expect(realtime.emitirA).toHaveBeenCalledWith(
+        'adm1',
+        'notificacion:nueva',
+        expect.objectContaining({ userUsername: 'adm1' }),
+      );
+    });
+
+    it('si la emisión lanza, la notificación igual se crea y no se propaga', async () => {
+      realtime.emitirA.mockImplementation(() => {
+        throw new Error('socket caído');
+      });
+
+      await expect(service.crear('cliente1', 'nueva_oferta', 'msg')).resolves.toBeDefined();
+      expect(notificacionesRepo.save).toHaveBeenCalled();
     });
   });
 });

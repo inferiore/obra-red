@@ -87,4 +87,20 @@ describe("notificacionesStore", () => {
       expect(noLeidas).toBe(1);
     });
   });
+
+  describe("agregarEntrante", () => {
+    it("inserta al inicio y recalcula noLeidas", () => {
+      useNotificacionesStore.setState({ items: [crearNotificacion({ id: "a", leido: true })], noLeidas: 0 });
+      useNotificacionesStore.getState().agregarEntrante(crearNotificacion({ id: "b" }));
+      const { items, noLeidas } = useNotificacionesStore.getState();
+      expect(items.map((n) => n.id)).toEqual(["b", "a"]);
+      expect(noLeidas).toBe(1);
+    });
+
+    it("no duplica una notificación con el mismo id", () => {
+      useNotificacionesStore.getState().agregarEntrante(crearNotificacion({ id: "x" }));
+      useNotificacionesStore.getState().agregarEntrante(crearNotificacion({ id: "x" }));
+      expect(useNotificacionesStore.getState().items).toHaveLength(1);
+    });
+  });
 });

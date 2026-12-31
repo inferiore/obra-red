@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
 
 const crearPagoBotonMock = vi.fn();
 const consultarEstadoMock = vi.fn();
 
 // BotonPagoBoldDialog solo usa usePagosStore vía selectores (crearPagoBoton
-// directamente, consultarEstado indirectamente a través de usePagoPolling) —
+// directamente, consultarEstado indirectamente a través de usePagoEnTiempoReal) —
 // un store falso con la misma forma alcanza, mismo patrón que
 // PagoFlowDialog.test.tsx usa para no depender de apiFetch real.
 let pagosState: {
@@ -23,6 +23,7 @@ vi.mock("@/hooks/use-toast", () => ({
 }));
 
 vi.mock("@/lib/apiClient", () => ({
+  BASE_URL: "http://localhost:3001",
   ApiError: class ApiError extends Error {
     status: number;
     constructor(status = 400, message: string) {
@@ -32,7 +33,13 @@ vi.mock("@/lib/apiClient", () => ({
   },
 }));
 
+vi.mock("socket.io-client", async () => ({
+  io: (await import("@/test/socketMock")).ioMock,
+}));
+
 import { BotonPagoBoldDialog } from "@/components/BotonPagoBoldDialog";
+import { useRealtimeStore } from "@/store/realtimeStore";
+import { resetSockets, ultimoSocket } from "@/test/socketMock";
 import { ApiError as FakeApiError } from "@/lib/apiClient";
 import type { Solicitud } from "@/types/solicitud";
 import type { Oferta } from "@/lib/ofertas";
@@ -91,6 +98,9 @@ describe("BotonPagoBoldDialog", () => {
     crearPagoBotonMock.mockReset();
     consultarEstadoMock.mockReset();
     toastMock.mockReset();
+    resetSockets();
+    useRealtimeStore.getState().conectar("token-test");
+    ultimoSocket().simularConnect();
     pagosState = {
       crearPagoBoton: crearPagoBotonMock,
       consultarEstado: consultarEstadoMock,
@@ -98,6 +108,7 @@ describe("BotonPagoBoldDialog", () => {
   });
 
   afterEach(() => {
+    useRealtimeStore.getState().desconectar();
     vi.useRealTimers();
   });
 
@@ -172,11 +183,9 @@ describe("BotonPagoBoldDialog", () => {
     expect(consultarEstadoMock).not.toHaveBeenCalled();
   });
 
-  it("flujo feliz: clic en el botón embebido pasa a 'procesando', el polling resuelve aprobado y llega a éxito", async () => {
+  it("flujo feliz: clic en el botón embebido pasa a 'procesando', el evento pago:estado resuelve aprobado y llega a éxito", async () => {
     crearPagoBotonMock.mockResolvedValue(datosBoton);
-    consultarEstadoMock
-      .mockResolvedValueOnce("pendiente")
-      .mockResolvedValueOnce("retenido");
+    consultarEstadoMock.mockResolvedValue("pendiente");
 
     const onPagoCompletado = vi.fn();
 
@@ -198,19 +207,22 @@ describe("BotonPagoBoldDialog", () => {
     expect(screen.getByText("Procesando tu pago...")).toBeInTheDocument();
     expect(consultarEstadoMock).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(3500);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(consultarEstadoMock).toHaveBeenCalledTimes(1);
+
+    act(() => ultimoSocket().recibir("pago:estado", { pagoId: "pago-1", solicitudId: "sol-1", estado: "retenido" }));
 
     expect(screen.getByText("Pago confirmado")).toBeInTheDocument();
     expect(onPagoCompletado).toHaveBeenCalledWith("sol-1", oferta);
   });
 
-  it("flujo de rechazo: el polling resuelve 'rechazado', muestra error y 'Reintentar' pide un pago nuevo", async () => {
+  it("flujo de rechazo: el evento resuelve 'rechazado', muestra error y 'Reintentar' pide un pago nuevo", async () => {
     crearPagoBotonMock.mockResolvedValueOnce(datosBoton).mockResolvedValueOnce({
       ...datosBoton,
       pagoId: "pago-2",
       orderId: "orden-def",
     });
-    consultarEstadoMock.mockResolvedValueOnce("rechazado");
+    consultarEstadoMock.mockResolvedValue("pendiente");
 
     render(
       <BotonPagoBoldDialog
@@ -226,7 +238,8 @@ describe("BotonPagoBoldDialog", () => {
     const contenedor = screen.getByTestId("bold-boton-pago-contenedor");
     fireEvent.click(contenedor);
 
-    await vi.advanceTimersByTimeAsync(3500);
+    await flushPromises();
+    act(() => ultimoSocket().recibir("pago:estado", { pagoId: "pago-1", solicitudId: "sol-1", estado: "rechazado" }));
 
     expect(screen.getByText("No pudimos procesar tu pago")).toBeInTheDocument();
 
@@ -279,11 +292,9 @@ describe("BotonPagoBoldDialog", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("sin_confirmar: muestra el aviso de verificación y el polling sigue hasta captar la resolución", async () => {
+  it("sin_confirmar: muestra el aviso de verificación y capta la resolución por evento", async () => {
     crearPagoBotonMock.mockResolvedValue(datosBoton);
-    consultarEstadoMock
-      .mockResolvedValueOnce("sin_confirmar")
-      .mockResolvedValueOnce("retenido");
+    consultarEstadoMock.mockResolvedValue("sin_confirmar");
 
     const onPagoCompletado = vi.fn();
     render(
@@ -303,10 +314,48 @@ describe("BotonPagoBoldDialog", () => {
     expect(screen.getByText(/Estamos verificando tu pago con la pasarela. No lo reintentes para evitar un doble cobro; te avisaremos cuando se confirme./)).toBeInTheDocument();
     expect(screen.queryByText(/está tardando más de lo normal/)).not.toBeInTheDocument();
 
-    await vi.advanceTimersByTimeAsync(3500);
+    act(() => ultimoSocket().recibir("pago:estado", { pagoId: "pago-1", solicitudId: "sol-1", estado: "retenido" }));
 
     expect(screen.getByText("Pago confirmado")).toBeInTheDocument();
     expect(onPagoCompletado).toHaveBeenCalledWith("sol-1", oferta);
+  });
+
+  it("relee el estado al reconectar y muestra el aviso 'Sin conexión en tiempo real' si se agotan los reintentos", async () => {
+    crearPagoBotonMock.mockResolvedValue(datosBoton);
+    consultarEstadoMock.mockResolvedValueOnce("pendiente").mockResolvedValueOnce("retenido");
+    const onPagoCompletado = vi.fn();
+    render(
+      <BotonPagoBoldDialog solicitud={solicitud} oferta={oferta} open onOpenChange={() => {}} onPagoCompletado={onPagoCompletado} />,
+    );
+    await flushPromises();
+    fireEvent.click(screen.getByTestId("bold-boton-pago-contenedor"));
+    await flushPromises();
+    expect(consultarEstadoMock).toHaveBeenCalledTimes(1);
+
+    act(() => ultimoSocket().simularReconnectFailed());
+    expect(screen.getByText("Sin conexión en tiempo real")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Recargar" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reintentar" }));
+    act(() => ultimoSocket().simularConnect());
+    await flushPromises();
+
+    expect(consultarEstadoMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Pago confirmado")).toBeInTheDocument();
+  });
+
+  it("no usa setInterval mientras espera la confirmación", async () => {
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    crearPagoBotonMock.mockResolvedValue(datosBoton);
+    consultarEstadoMock.mockResolvedValue("pendiente");
+    render(
+      <BotonPagoBoldDialog solicitud={solicitud} oferta={oferta} open onOpenChange={() => {}} onPagoCompletado={() => {}} />,
+    );
+    await flushPromises();
+    fireEvent.click(screen.getByTestId("bold-boton-pago-contenedor"));
+    await vi.advanceTimersByTimeAsync(65000);
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+    setIntervalSpy.mockRestore();
   });
 
   it("409 de pago en verificación: muestra su mensaje tal cual en el toast", async () => {

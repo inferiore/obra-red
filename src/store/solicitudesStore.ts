@@ -31,6 +31,9 @@ interface SolicitudesState {
   loading: boolean;
   motivosCancelacion: MotivosCancelacionPorRol | null;
   fetchAll: () => Promise<void>;
+  // Recarga la lista sin activar `loading` (eventos en tiempo real). Coalesce:
+  // si ya hay una lectura en curso, encadena una sola más al terminar.
+  refrescarEnSilencio: () => Promise<void>;
   fetchOne: (id: string) => Promise<Solicitud>;
   porUsuario: (username: string) => Solicitud[];
   crear: (
@@ -96,6 +99,9 @@ const refrescarEnSegundoPlano = (
     .catch(() => {});
 };
 
+let refrescoEnCurso: Promise<void> | null = null;
+let refrescoPendiente = false;
+
 export const useSolicitudesStore = create<SolicitudesState>()((set, get) => ({
   solicitudes: [],
   loading: false,
@@ -110,6 +116,32 @@ export const useSolicitudesStore = create<SolicitudesState>()((set, get) => ({
       set({ solicitudes, loading: false });
     } catch {
       set({ loading: false });
+    }
+  },
+
+  refrescarEnSilencio: async () => {
+    if (refrescoEnCurso) {
+      refrescoPendiente = true;
+      return refrescoEnCurso;
+    }
+    refrescoEnCurso = (async () => {
+      try {
+        const solicitudes = await apiFetch<Solicitud[]>("/solicitudes", {
+          token: authToken(),
+        });
+        if (Array.isArray(solicitudes)) set({ solicitudes });
+      } catch {
+        // Falla puntual: la próxima señal o la próxima carga lo corrige.
+      }
+    })();
+    try {
+      await refrescoEnCurso;
+    } finally {
+      refrescoEnCurso = null;
+    }
+    if (refrescoPendiente) {
+      refrescoPendiente = false;
+      await get().refrescarEnSilencio();
     }
   },
 

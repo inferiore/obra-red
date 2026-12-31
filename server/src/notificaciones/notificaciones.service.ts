@@ -5,6 +5,7 @@ import { isEmail } from 'class-validator';
 import { Repository } from 'typeorm';
 import { Notificacion } from './notificacion.entity';
 import { User } from '../users/user.entity';
+import { RealtimeService } from '../realtime/realtime.service';
 import { EMAIL_PROVIDER } from '../email/email-provider.interface';
 import type { EmailProvider } from '../email/email-provider.interface';
 import {
@@ -23,6 +24,7 @@ export class NotificacionesService {
     private readonly usersRepo: Repository<User>,
     @Inject(EMAIL_PROVIDER) private readonly emailProvider: EmailProvider,
     private readonly configService: ConfigService,
+    private readonly realtimeService: RealtimeService,
   ) {}
 
   // Notifica a todos los usuarios con rol admin (menos `excluirUsername`). Resiliente: cualquier error
@@ -91,8 +93,21 @@ export class NotificacionesService {
   // Punto único de despacho de canales adicionales al in-app (ya persistido).
   // Cada canal es independiente y resiliente: sin await y sin propagar errores,
   // para que un fallo nunca afecte la notificación guardada ni la operación de
-  // negocio. Para agregar el canal WebSocket, se añade su llamada aquí.
+  // negocio. Canales: WebSocket (notificacion:nueva) y correo.
   private despachar(notificacion: Notificacion): void {
+    // RealtimeService.emitirA nunca lanza; el try/catch es un cinturón extra.
+    try {
+      this.realtimeService.emitirA(
+        notificacion.userUsername,
+        'notificacion:nueva',
+        notificacion,
+      );
+    } catch (err) {
+      this.logger.error(
+        `No se pudo emitir notificacion:nueva a ${notificacion.userUsername}`,
+        err instanceof Error ? err.stack : err,
+      );
+    }
     void this.despacharCorreo(notificacion).catch((err) =>
       this.logger.error(
         `No se pudo enviar el correo de la notificación '${notificacion.tipo}' a ${notificacion.userUsername}`,

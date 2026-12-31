@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
 
 const crearIntentoMock = vi.fn();
 const ejecutarMock = vi.fn();
@@ -24,6 +24,7 @@ vi.mock("@/hooks/use-toast", () => ({
 }));
 
 vi.mock("@/lib/apiClient", () => ({
+  BASE_URL: "http://localhost:3001",
   ApiError: class ApiError extends Error {
     status: number;
     constructor(status = 400, message: string) {
@@ -33,7 +34,13 @@ vi.mock("@/lib/apiClient", () => ({
   },
 }));
 
+vi.mock("socket.io-client", async () => ({
+  io: (await import("@/test/socketMock")).ioMock,
+}));
+
 import { PagoFlowDialog } from "@/components/PagoFlowDialog";
+import { useRealtimeStore } from "@/store/realtimeStore";
+import { resetSockets, ultimoSocket } from "@/test/socketMock";
 import { ApiError as FakeApiError } from "@/lib/apiClient";
 import type { Solicitud } from "@/types/solicitud";
 import type { Oferta } from "@/lib/ofertas";
@@ -90,6 +97,9 @@ describe("PagoFlowDialog", () => {
     ejecutarMock.mockReset();
     consultarEstadoMock.mockReset();
     toastMock.mockReset();
+    resetSockets();
+    useRealtimeStore.getState().conectar("token-test");
+    ultimoSocket().simularConnect();
     pagosState = {
       crearIntento: crearIntentoMock,
       ejecutar: ejecutarMock,
@@ -98,6 +108,7 @@ describe("PagoFlowDialog", () => {
   });
 
   afterEach(() => {
+    useRealtimeStore.getState().desconectar();
     vi.useRealTimers();
   });
 
@@ -178,13 +189,10 @@ describe("PagoFlowDialog", () => {
     expect(venceInput.value).toBe("12/30");
   });
 
-  it("flujo feliz: crea el intento, ejecuta el pago, hace polling y llega a éxito", async () => {
+  it("flujo feliz: crea el intento, ejecuta el pago, resuelve por el evento pago:estado y llega a éxito", async () => {
     crearIntentoMock.mockResolvedValue("pago-1");
     ejecutarMock.mockResolvedValue(undefined);
-    consultarEstadoMock
-      .mockResolvedValueOnce("pendiente")
-      .mockResolvedValueOnce("pendiente")
-      .mockResolvedValueOnce("retenido");
+    consultarEstadoMock.mockResolvedValue("pendiente");
 
     const onPagoCompletado = vi.fn();
 
@@ -215,19 +223,24 @@ describe("PagoFlowDialog", () => {
     expect(screen.getByText("Procesando tu pago...")).toBeInTheDocument();
     expect(consultarEstadoMock).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(3500);
-    expect(consultarEstadoMock).toHaveBeenCalledTimes(2);
+    // Sin polling: pasa el tiempo y no hay más lecturas.
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(consultarEstadoMock).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(3500);
+    // Evento de otro pago: se ignora.
+    act(() => ultimoSocket().recibir("pago:estado", { pagoId: "otro", solicitudId: "sol-1", estado: "retenido" }));
+    expect(screen.queryByText("Pago realizado con éxito")).not.toBeInTheDocument();
+
+    act(() => ultimoSocket().recibir("pago:estado", { pagoId: "pago-1", solicitudId: "sol-1", estado: "retenido" }));
 
     expect(screen.getByText("Pago realizado con éxito")).toBeInTheDocument();
     expect(onPagoCompletado).toHaveBeenCalledWith("sol-1", oferta);
   });
 
-  it("flujo de rechazo: el polling resuelve 'rechazado' y muestra el paso de error con reintentar", async () => {
+  it("flujo de rechazo: el evento pago:estado resuelve 'rechazado' y muestra el paso de error con reintentar", async () => {
     crearIntentoMock.mockResolvedValue("pago-2");
     ejecutarMock.mockResolvedValue(undefined);
-    consultarEstadoMock.mockResolvedValueOnce("pendiente").mockResolvedValueOnce("rechazado");
+    consultarEstadoMock.mockResolvedValue("pendiente");
 
     render(
       <PagoFlowDialog
@@ -243,7 +256,7 @@ describe("PagoFlowDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: /Pagar y asegurar servicio/i }));
     await flushPromises();
 
-    await vi.advanceTimersByTimeAsync(3500);
+    act(() => ultimoSocket().recibir("pago:estado", { pagoId: "pago-2", solicitudId: "sol-1", estado: "rechazado" }));
 
     expect(screen.getByText("No pudimos procesar tu pago")).toBeInTheDocument();
 
@@ -282,13 +295,10 @@ describe("PagoFlowDialog", () => {
     expect(screen.getByRole("button", { name: /Pagar y asegurar servicio/i })).toBeInTheDocument();
   });
 
-  it("sin_confirmar: muestra el aviso de verificación sin detener el polling y luego capta la resolución", async () => {
+  it("sin_confirmar: muestra el aviso de verificación y luego capta la resolución por evento", async () => {
     crearIntentoMock.mockResolvedValue("pago-1");
     ejecutarMock.mockResolvedValue(undefined);
-    consultarEstadoMock
-      .mockResolvedValueOnce("sin_confirmar")
-      .mockResolvedValueOnce("sin_confirmar")
-      .mockResolvedValueOnce("retenido");
+    consultarEstadoMock.mockResolvedValue("sin_confirmar");
 
     const onPagoCompletado = vi.fn();
     render(
@@ -308,12 +318,71 @@ describe("PagoFlowDialog", () => {
     expect(screen.getByText(/Estamos verificando tu pago con la pasarela. No lo reintentes para evitar un doble cobro; te avisaremos cuando se confirme./)).toBeInTheDocument();
     expect(screen.queryByText(/está tardando más de lo normal/)).not.toBeInTheDocument();
 
-    await vi.advanceTimersByTimeAsync(3500);
-    expect(consultarEstadoMock).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(3500);
+    act(() => ultimoSocket().recibir("pago:estado", { pagoId: "pago-1", solicitudId: "sol-1", estado: "retenido" }));
 
     expect(screen.getByText("Pago realizado con éxito")).toBeInTheDocument();
     expect(onPagoCompletado).toHaveBeenCalledWith("sol-1", oferta);
+  });
+
+  it("relee GET /pagos/:id/estado en cada reconexión del socket mientras procesa", async () => {
+    crearIntentoMock.mockResolvedValue("pago-1");
+    ejecutarMock.mockResolvedValue(undefined);
+    consultarEstadoMock.mockResolvedValueOnce("pendiente").mockResolvedValueOnce("retenido");
+    const onPagoCompletado = vi.fn();
+    render(
+      <PagoFlowDialog solicitud={solicitud} oferta={oferta} open onOpenChange={() => {}} onPagoCompletado={onPagoCompletado} />,
+    );
+    llenarTarjeta();
+    fireEvent.click(screen.getByRole("button", { name: /Pagar y asegurar servicio/i }));
+    await flushPromises();
+    expect(consultarEstadoMock).toHaveBeenCalledTimes(1);
+
+    act(() => ultimoSocket().simularDisconnect());
+    act(() => ultimoSocket().simularConnect());
+    await flushPromises();
+
+    expect(consultarEstadoMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Pago realizado con éxito")).toBeInTheDocument();
+  });
+
+  it("muestra el aviso 'Sin conexión en tiempo real' con Reintentar cuando se agotan los reintentos", async () => {
+    crearIntentoMock.mockResolvedValue("pago-1");
+    ejecutarMock.mockResolvedValue(undefined);
+    consultarEstadoMock.mockResolvedValue("pendiente");
+    render(
+      <PagoFlowDialog solicitud={solicitud} oferta={oferta} open onOpenChange={() => {}} onPagoCompletado={() => {}} />,
+    );
+    llenarTarjeta();
+    fireEvent.click(screen.getByRole("button", { name: /Pagar y asegurar servicio/i }));
+    await flushPromises();
+    expect(screen.queryByText("Sin conexión en tiempo real")).not.toBeInTheDocument();
+
+    act(() => ultimoSocket().simularReconnectFailed());
+    expect(screen.getByText("Sin conexión en tiempo real")).toBeInTheDocument();
+
+    const socket = ultimoSocket();
+    fireEvent.click(screen.getByRole("button", { name: "Reintentar" }));
+    expect(socket.connect).toHaveBeenCalled();
+    expect(screen.queryByText("Sin conexión en tiempo real")).not.toBeInTheDocument();
+  });
+
+  it("muestra el aviso 'tardando' a los 60 s y no usa setInterval", async () => {
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    crearIntentoMock.mockResolvedValue("pago-1");
+    ejecutarMock.mockResolvedValue(undefined);
+    consultarEstadoMock.mockResolvedValue("pendiente");
+    render(
+      <PagoFlowDialog solicitud={solicitud} oferta={oferta} open onOpenChange={() => {}} onPagoCompletado={() => {}} />,
+    );
+    llenarTarjeta();
+    fireEvent.click(screen.getByRole("button", { name: /Pagar y asegurar servicio/i }));
+    await flushPromises();
+    expect(screen.queryByText(/está tardando más de lo normal/)).not.toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(screen.getByText(/está tardando más de lo normal/)).toBeInTheDocument();
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+    setIntervalSpy.mockRestore();
   });
 
   it("muestra tal cual el mensaje del 409 de pago en verificación", async () => {

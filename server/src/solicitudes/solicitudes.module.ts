@@ -7,9 +7,11 @@ import { OfertasModule } from '../ofertas/ofertas.module';
 import { NotificacionesModule } from '../notificaciones/notificaciones.module';
 import { UsersModule } from '../users/users.module';
 import { PagosModule } from '../pagos/pagos.module';
+import { RealtimeModule } from '../realtime/realtime.module';
 
 @Module({
   imports: [
+    RealtimeModule,
     TypeOrmModule.forFeature([Solicitud]),
     OfertasModule,
     NotificacionesModule,

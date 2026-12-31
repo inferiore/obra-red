@@ -9,6 +9,7 @@ import { Solicitud } from '../solicitudes/solicitud.entity';
 import { UsersService } from '../users/users.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { CreateOfertaDto } from './dto/create-oferta.dto';
+import { RealtimeService } from '../realtime/realtime.service';
 
 describe('OfertasService', () => {
   let service: OfertasService;
@@ -25,6 +26,7 @@ describe('OfertasService', () => {
   let notificacionesService: { crear: jest.Mock };
   let usersService: { findByUsernames: jest.Mock };
   let configService: { get: jest.Mock };
+  let realtime: { emitirA: jest.Mock; emitirAAdmins: jest.Mock };
 
   const dto: CreateOfertaDto = {
     solicitudId: 'solicitud-1',
@@ -53,6 +55,8 @@ describe('OfertasService', () => {
     usersService = { findByUsernames: jest.fn().mockResolvedValue(new Map()) };
     configService = { get: jest.fn().mockReturnValue('1') };
 
+    realtime = { emitirA: jest.fn(), emitirAAdmins: jest.fn() };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OfertasService,
@@ -62,6 +66,7 @@ describe('OfertasService', () => {
         { provide: DataSource, useValue: dataSource },
         { provide: NotificacionesService, useValue: notificacionesService },
         { provide: ConfigService, useValue: configService },
+        { provide: RealtimeService, useValue: realtime },
       ],
     }).compile();
 
@@ -224,6 +229,7 @@ describe('OfertasService', () => {
         if (entity === Solicitud) return Promise.resolve(solicitud);
         return Promise.resolve(null);
       }),
+      find: jest.fn().mockResolvedValue([]),
       update: jest.fn().mockResolvedValue(undefined),
       save: jest.fn((data) => Promise.resolve(data)),
     });
@@ -751,6 +757,95 @@ describe('OfertasService', () => {
       await service.eliminarPorSolicitud('solicitud-1');
 
       expect(ofertasRepo.delete).toHaveBeenCalledWith({ solicitudId: 'solicitud-1' });
+    });
+  });
+
+  describe('tiempo real (solicitud:actualizada)', () => {
+    it('crear emite al cliente dueño y a admins, no al trabajador', async () => {
+      solicitudesRepo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+        estado: 'publicado',
+      });
+      ofertasRepo.find.mockResolvedValue([]);
+
+      await service.crear(dto, trabajadorUsername);
+
+      expect(realtime.emitirA).toHaveBeenCalledTimes(1);
+      expect(realtime.emitirA).toHaveBeenCalledWith('cliente1', 'solicitud:actualizada', {
+        solicitudId: 'solicitud-1',
+        estado: 'publicado',
+      });
+      expect(realtime.emitirAAdmins).toHaveBeenCalledWith('solicitud:actualizada', {
+        solicitudId: 'solicitud-1',
+        estado: 'publicado',
+      });
+    });
+
+    it('aceptar emite tras el commit a cliente, trabajador asignado y admins', async () => {
+      const oferta = {
+        id: 'oferta-1',
+        solicitudId: 'solicitud-1',
+        trabajadorUsername: 'trabajador1',
+        createdAt: new Date(),
+      };
+      const solicitud = { id: 'solicitud-1', clienteUsername: 'cliente1', estado: 'publicado' };
+      let commit = false;
+      dataSource.transaction.mockImplementation(async (cb) => {
+        const r = await cb({
+          findOne: jest.fn((entity) => Promise.resolve(entity === Oferta ? oferta : solicitud)),
+          find: jest.fn().mockResolvedValue([]),
+          update: jest.fn().mockResolvedValue(undefined),
+          save: jest.fn((d) => Promise.resolve(d)),
+        });
+        commit = true;
+        return r;
+      });
+      realtime.emitirA.mockImplementation(() => expect(commit).toBe(true));
+
+      await service.aceptar('oferta-1');
+
+      const destinos = realtime.emitirA.mock.calls.map((c) => c[0]).sort();
+      expect(destinos).toEqual(['cliente1', 'trabajador1']);
+      expect(realtime.emitirA).toHaveBeenCalledWith('trabajador1', 'solicitud:actualizada', {
+        solicitudId: 'solicitud-1',
+        estado: 'ejecucion',
+      });
+      expect(realtime.emitirAAdmins).toHaveBeenCalledTimes(1);
+    });
+
+    it('aceptar también avisa a los trabajadores cuyas ofertas pendientes se rechazan', async () => {
+      const oferta = {
+        id: 'oferta-1',
+        solicitudId: 'solicitud-1',
+        trabajadorUsername: 'trabajador1',
+        createdAt: new Date(),
+      };
+      const solicitud = { id: 'solicitud-1', clienteUsername: 'cliente1', estado: 'publicado' };
+      dataSource.transaction.mockImplementation((cb) =>
+        cb({
+          findOne: jest.fn((entity) => Promise.resolve(entity === Oferta ? oferta : solicitud)),
+          find: jest.fn().mockResolvedValue([
+            { trabajadorUsername: 'trabajador2' },
+            { trabajadorUsername: 'trabajador3' },
+          ]),
+          update: jest.fn().mockResolvedValue(undefined),
+          save: jest.fn((d) => Promise.resolve(d)),
+        }),
+      );
+
+      await service.aceptar('oferta-1');
+
+      const destinos = realtime.emitirA.mock.calls.map((c) => c[0]).sort();
+      expect(destinos).toEqual(['cliente1', 'trabajador1', 'trabajador2', 'trabajador3']);
+    });
+
+    it('aceptar no emite si la transacción falla', async () => {
+      dataSource.transaction.mockRejectedValue(new Error('boom'));
+
+      await expect(service.aceptar('oferta-1')).rejects.toThrow();
+      expect(realtime.emitirA).not.toHaveBeenCalled();
+      expect(realtime.emitirAAdmins).not.toHaveBeenCalled();
     });
   });
 });

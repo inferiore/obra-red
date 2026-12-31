@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
 
 const fetchBySolicitudMock = vi.fn();
 const enviarMock = vi.fn();
@@ -22,6 +22,12 @@ vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: toastMock }),
 }));
 
+vi.mock("socket.io-client", async () => ({
+  io: (await import("@/test/socketMock")).ioMock,
+}));
+
+import { useRealtimeStore } from "@/store/realtimeStore";
+import { resetSockets, ultimoSocket } from "@/test/socketMock";
 import { ChatSolicitudDialog } from "@/components/ChatSolicitudDialog";
 import { useAuthStore } from "@/store/authStore";
 import { useSolicitudesStore } from "@/store/solicitudesStore";
@@ -35,6 +41,9 @@ describe("ChatSolicitudDialog", () => {
     fetchBySolicitudMock.mockResolvedValue(undefined);
     enviarMock.mockReset();
     toastMock.mockReset();
+    resetSockets();
+    useRealtimeStore.getState().conectar("token-test");
+    ultimoSocket().simularConnect();
     mensajesState = {
       bySolicitud: {},
       fetchBySolicitud: fetchBySolicitudMock,
@@ -48,25 +57,62 @@ describe("ChatSolicitudDialog", () => {
   });
 
   afterEach(() => {
+    useRealtimeStore.getState().desconectar();
     vi.useRealTimers();
   });
 
-  it("hace polling de fetchBySolicitud repetidamente mientras el diálogo está abierto", async () => {
+  it("lee al abrir, refetch por mensaje:nuevo de su solicitud y no por el de otra", async () => {
     render(
       <ChatSolicitudDialog solicitudId="sol-1" open onOpenChange={() => {}} />,
     );
-
     await flushPromises();
     expect(fetchBySolicitudMock).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(4000);
-    expect(fetchBySolicitudMock).toHaveBeenCalledTimes(2);
+    act(() => ultimoSocket().recibir("mensaje:nuevo", { solicitudId: "otra", mensajeId: "m0" }));
+    await flushPromises();
+    expect(fetchBySolicitudMock).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(4000);
-    expect(fetchBySolicitudMock).toHaveBeenCalledTimes(3);
+    act(() => ultimoSocket().recibir("mensaje:nuevo", { solicitudId: "sol-1", mensajeId: "m1" }));
+    await flushPromises();
+    expect(fetchBySolicitudMock).toHaveBeenCalledTimes(2);
+    expect(fetchBySolicitudMock).toHaveBeenLastCalledWith("sol-1");
   });
 
-  it("limpia el intervalo y deja de refrescar cuando el diálogo se cierra", async () => {
+  it("no hace polling: sin eventos no hay más lecturas ni setInterval", async () => {
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    render(
+      <ChatSolicitudDialog solicitudId="sol-1" open onOpenChange={() => {}} />,
+    );
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(fetchBySolicitudMock).toHaveBeenCalledTimes(1);
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+    setIntervalSpy.mockRestore();
+  });
+
+  it("relee los mensajes en cada reconexión del socket", async () => {
+    render(
+      <ChatSolicitudDialog solicitudId="sol-1" open onOpenChange={() => {}} />,
+    );
+    await flushPromises();
+    act(() => ultimoSocket().simularDisconnect());
+    act(() => ultimoSocket().simularConnect());
+    await flushPromises();
+    expect(fetchBySolicitudMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("muestra el aviso 'Sin conexión en tiempo real' cuando se agotan los reintentos", async () => {
+    render(
+      <ChatSolicitudDialog solicitudId="sol-1" open onOpenChange={() => {}} />,
+    );
+    await flushPromises();
+    expect(screen.queryByText("Sin conexión en tiempo real")).not.toBeInTheDocument();
+    act(() => ultimoSocket().simularReconnectFailed());
+    expect(screen.getByText("Sin conexión en tiempo real")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reintentar" })).toBeInTheDocument();
+  });
+
+  it("deja de reaccionar a eventos cuando el diálogo se cierra", async () => {
     const { rerender } = render(
       <ChatSolicitudDialog solicitudId="sol-1" open onOpenChange={() => {}} />,
     );
@@ -80,12 +126,13 @@ describe("ChatSolicitudDialog", () => {
 
     const llamadasAlCerrar = fetchBySolicitudMock.mock.calls.length;
 
-    await vi.advanceTimersByTimeAsync(12000);
+    act(() => ultimoSocket().recibir("mensaje:nuevo", { solicitudId: "sol-1", mensajeId: "m" }));
+    await flushPromises();
 
     expect(fetchBySolicitudMock).toHaveBeenCalledTimes(llamadasAlCerrar);
   });
 
-  it("limpia el intervalo al desmontar el componente", async () => {
+  it("se desuscribe al desmontar el componente", async () => {
     const { unmount } = render(
       <ChatSolicitudDialog solicitudId="sol-1" open onOpenChange={() => {}} />,
     );
@@ -95,7 +142,8 @@ describe("ChatSolicitudDialog", () => {
     unmount();
 
     const llamadasAlDesmontar = fetchBySolicitudMock.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(12000);
+    act(() => ultimoSocket().recibir("mensaje:nuevo", { solicitudId: "sol-1", mensajeId: "m" }));
+    await flushPromises();
 
     expect(fetchBySolicitudMock).toHaveBeenCalledTimes(llamadasAlDesmontar);
   });

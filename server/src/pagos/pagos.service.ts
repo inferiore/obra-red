@@ -31,6 +31,7 @@ import { EjecutarPagoDto } from './dto/ejecutar-pago.dto';
 import { ConciliarPagoDto } from './dto/conciliar-pago.dto';
 import { calcularTarifaServicio } from './tarifa-servicio.util';
 import { esCandidatoSinConfirmar } from './candidato-sin-confirmar.util';
+import { RealtimeService } from '../realtime/realtime.service';
 
 export interface PagoPorResolver {
   id: string;
@@ -152,7 +153,55 @@ export class PagosService {
     private readonly ofertasService: OfertasService,
     private readonly notificacionesService: NotificacionesService,
     private readonly configService: ConfigService,
+    private readonly realtimeService: RealtimeService,
   ) {}
+
+  // Punto único de emisión de `pago:estado`: se llama tras cada cambio de
+  // Pago.estado ya confirmado en BD (nunca dentro de una transacción abierta).
+  // Lee el estado actual de la BD, así no emite un valor desactualizado. Va al
+  // cliente dueño de la solicitud y a los admins; payload mínimo (ids + estado).
+  // Nunca lanza.
+  async emitirEstadoPago(pagoId: string): Promise<void> {
+    try {
+      const pago = await this.pagosRepo.findOne({ where: { id: pagoId } });
+      if (!pago) return;
+      const solicitud = await this.solicitudesRepo.findOne({
+        where: { id: pago.solicitudId },
+        withDeleted: true,
+      });
+      const payload = {
+        pagoId: pago.id,
+        solicitudId: pago.solicitudId,
+        estado: pago.estado,
+      };
+      if (solicitud?.clienteUsername) {
+        this.realtimeService.emitirA(solicitud.clienteUsername, 'pago:estado', payload);
+      }
+      this.realtimeService.emitirAAdmins('pago:estado', payload);
+    } catch (err) {
+      this.logger.error(
+        `No se pudo emitir pago:estado del pago ${pagoId}`,
+        err instanceof Error ? err.stack : err,
+      );
+    }
+  }
+
+  // Tras una cancelación/abandono (cuyos pagos se movieron dentro de la
+  // transacción, antes del commit): emite el estado actual de los pagos de la
+  // solicitud que quedaron en conciliación.
+  async emitirEstadosPagosDeSolicitud(solicitudId: string): Promise<void> {
+    try {
+      const pagos = await this.pagosRepo.find({
+        where: { solicitudId, estado: 'pendiente_reconciliacion_manual' },
+      });
+      for (const pago of pagos) await this.emitirEstadoPago(pago.id);
+    } catch (err) {
+      this.logger.error(
+        `No se pudo emitir pago:estado de la solicitud ${solicitudId}`,
+        err instanceof Error ? err.stack : err,
+      );
+    }
+  }
 
   private async notificar(
     userUsername: string,
@@ -424,7 +473,9 @@ export class PagosService {
       motivo,
     });
     pago.estado = 'reembolsado';
-    return this.pagosRepo.save(pago);
+    const guardado = await this.pagosRepo.save(pago);
+    await this.emitirEstadoPago(pago.id);
+    return guardado;
   }
 
   // Único punto que pasa un pago a pendiente_reconciliacion_manual: fija el
@@ -446,7 +497,11 @@ export class PagosService {
     const res = opciones.manager
       ? await opciones.manager.update(Pago, criterio, cambios)
       : await this.pagosRepo.update(criterio, cambios);
-    return res.affected === 1;
+    const cambio = res.affected === 1;
+    // Con `manager` el UPDATE está dentro de una transacción aún abierta: el
+    // llamador emite después del commit (ver emitirEstadosPagosDeSolicitud).
+    if (cambio && !opciones.manager) await this.emitirEstadoPago(pago.id);
+    return cambio;
   }
 
   // Cancelación/abandono: todo dinero cobrado o posiblemente cobrado pasa a
@@ -479,7 +534,9 @@ export class PagosService {
     const pago = await this.pagosRepo.findOne({ where: { id: pagoId } });
     if (!pago) throw new NotFoundException('Pago no encontrado');
     pago.estado = estado;
-    return this.pagosRepo.save(pago);
+    const guardado = await this.pagosRepo.save(pago);
+    await this.emitirEstadoPago(pago.id);
+    return guardado;
   }
 
   // Fuente de verdad del estado del pago: Bold llama este endpoint
@@ -625,6 +682,8 @@ export class PagosService {
         return { gano: true, pago };
       }
     }
+
+    await this.emitirEstadoPago(pago.id);
 
     const solicitud = await this.solicitudesRepo.findOne({
       where: { id: pago.solicitudId },
@@ -804,6 +863,7 @@ export class PagosService {
       },
     );
     if (res.affected !== 1) return;
+    await this.emitirEstadoPago(pago.id);
     await this.notificacionesService.notificarAdmins(
       'pago_conflicto_webhook_admin',
       'Bold envió SALE_APPROVED para un pago que se concilió como "sin cobro". El pago volvió a Por conciliar.',
@@ -866,6 +926,7 @@ export class PagosService {
         );
         if (res.affected !== 1) continue;
         marcados++;
+        await this.emitirEstadoPago(pago.id);
 
         await this.notificacionesService.notificarAdmins(
           'pago_sin_confirmar_admin',
@@ -1103,6 +1164,7 @@ export class PagosService {
       `Pago ${pago.id} conciliado por ${adminUsername}: ${resultado} (cliente=${devuelto}, trabajador=${pagado}, obrared=${retenido})`,
     );
 
+    await this.emitirEstadoPago(pago.id);
     await this.notificarConciliacion(pago, resultado, devuelto, pagado);
 
     const actualizado = await this.pagosRepo.findOne({ where: { id: pago.id } });

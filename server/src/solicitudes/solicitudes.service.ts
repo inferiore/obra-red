@@ -22,6 +22,7 @@ import { OfertaEnriquecida, OfertasService } from '../ofertas/ofertas.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { UsersService } from '../users/users.service';
 import { PagosService } from '../pagos/pagos.service';
+import { RealtimeService } from '../realtime/realtime.service';
 import type { PagoEstado } from '../pagos/pago.entity';
 import {
   filtrarOfertasPara,
@@ -78,7 +79,28 @@ export class SolicitudesService {
     private readonly usersService: UsersService,
     private readonly pagosService: PagosService,
     private readonly dataSource: DataSource,
+    private readonly realtimeService: RealtimeService,
   ) {}
+
+  // `solicitud:actualizada`: señal con ids + estado (el frontend relee por REST,
+  // que aplica la visibilidad por rol). Se llama DESPUÉS del commit. Va al
+  // cliente dueño, al trabajador asignado (y a `extras`, p. ej. quien acaba de
+  // dejar de estar asignado u ofertas rechazadas) y a los admins. Nunca lanza.
+  private emitirActualizada(
+    solicitud: Pick<Solicitud, 'id' | 'clienteUsername' | 'trabajadorAsignado'>,
+    estado: string,
+    extras: Array<string | null | undefined> = [],
+  ): void {
+    const payload = { solicitudId: solicitud.id, estado };
+    const destinatarios = new Set<string>();
+    for (const u of [solicitud.clienteUsername, solicitud.trabajadorAsignado, ...extras]) {
+      if (u) destinatarios.add(u);
+    }
+    for (const u of destinatarios) {
+      this.realtimeService.emitirA(u, 'solicitud:actualizada', payload);
+    }
+    this.realtimeService.emitirAAdmins('solicitud:actualizada', payload);
+  }
 
   private async notificar(
     userUsername: string,
@@ -253,7 +275,9 @@ export class SolicitudesService {
       throw new ConflictException('Esta solicitud no está en borrador');
     }
     solicitud.estado = 'publicado';
-    return this.repo.save(solicitud);
+    const guardada = await this.repo.save(solicitud);
+    this.emitirActualizada(guardada, guardada.estado);
+    return guardada;
   }
 
   async aprobar(id: string, clienteUsername: string): Promise<Solicitud> {
@@ -266,6 +290,7 @@ export class SolicitudesService {
     }
     solicitud.estado = 'finalizado';
     const guardada = await this.repo.save(solicitud);
+    this.emitirActualizada(guardada, guardada.estado);
 
     // Camino normal (sin disputa): el cliente aprueba el trabajo
     // entregado, así que el pago retenido pasa a liberado — solo cambio
@@ -335,6 +360,7 @@ export class SolicitudesService {
     if (dto.presupuesto !== undefined) solicitud.presupuesto = dto.presupuesto;
     if (dto.ubicacion !== undefined) solicitud.ubicacion = dto.ubicacion;
     const guardada = await this.repo.save(solicitud);
+    this.emitirActualizada(guardada, guardada.estado);
     if (user.role === 'admin') {
       await this.notificar(
         solicitud.clienteUsername,
@@ -427,7 +453,7 @@ export class SolicitudesService {
         if (totalOfertas === 0) {
           // Sin ofertas: mismo borrado físico que DELETE, sin notificar a nadie.
           await manager.remove(solicitud);
-          return { tipo: 'fisico' as const };
+          return { tipo: 'fisico' as const, solicitud };
         }
         const rechazadas = await this.ofertasService.rechazarPendientes(manager, id);
         const pagosMovidos =
@@ -453,7 +479,18 @@ export class SolicitudesService {
       };
     });
 
-    if (resultado.tipo === 'fisico') return null;
+    if (resultado.tipo === 'fisico') {
+      this.emitirActualizada(resultado.solicitud, 'cancelado');
+      return null;
+    }
+    this.emitirActualizada(
+      resultado.solicitud,
+      'cancelado',
+      resultado.rechazadas.map((o) => o.trabajadorUsername),
+    );
+    if (resultado.pagosMovidos > 0) {
+      await this.pagosService.emitirEstadosPagosDeSolicitud(resultado.solicitud.id);
+    }
 
     await this.notificarCancelacion(
       resultado.solicitud,
@@ -577,6 +614,11 @@ export class SolicitudesService {
       },
     );
 
+    this.emitirActualizada(solicitud, solicitud.estado, [user.username]);
+    if (pagosMovidos > 0) {
+      await this.pagosService.emitirEstadosPagosDeSolicitud(solicitud.id);
+    }
+
     const notaPago =
       pagosMovidos > 0
         ? ' y tu pago queda en revisión del equipo de ObraRed (sin reembolso automático)'
@@ -616,7 +658,9 @@ export class SolicitudesService {
     }
     solicitud.evidenciaNota = dto.nota;
     solicitud.estado = 'revision';
-    return this.repo.save(solicitud);
+    const guardada = await this.repo.save(solicitud);
+    this.emitirActualizada(guardada, guardada.estado);
+    return guardada;
   }
 
   async subirEvidenciaDisputa(id: string, username: string): Promise<Solicitud> {
@@ -656,6 +700,7 @@ export class SolicitudesService {
       solicitud.estado = 'disputa';
     }
     const guardada = await this.repo.save(solicitud);
+    this.emitirActualizada(guardada, guardada.estado);
 
     if (guardada.estado === 'disputa') {
       await this.notificarDisputa(guardada);
@@ -683,6 +728,7 @@ export class SolicitudesService {
     solicitud.correcciones = [...(solicitud.correcciones ?? []), dto.comentario];
     solicitud.estado = 'disputa';
     const guardada = await this.repo.save(solicitud);
+    this.emitirActualizada(guardada, guardada.estado);
 
     await this.notificarDisputa(guardada);
 
@@ -705,6 +751,7 @@ export class SolicitudesService {
       solicitud.resolucionDisputa = resolucion;
     }
     const guardada = await this.repo.save(solicitud);
+    this.emitirActualizada(guardada, guardada.estado);
 
     if (resolucion !== 'reanudar') {
       await this.resolverPagoDeDisputa(guardada.id, resolucion);

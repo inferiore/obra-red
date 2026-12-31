@@ -11,6 +11,7 @@ import { Mensaje } from './mensaje.entity';
 import { Solicitud } from '../solicitudes/solicitud.entity';
 import { UsersService } from '../users/users.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
+import { RealtimeService } from '../realtime/realtime.service';
 import { UserRole } from '../users/user.entity';
 
 export interface Conversacion {
@@ -26,10 +27,13 @@ export class MensajesService {
   private readonly logger = new Logger(MensajesService.name);
 
   constructor(
-    @InjectRepository(Mensaje) private readonly mensajesRepo: Repository<Mensaje>,
-    @InjectRepository(Solicitud) private readonly solicitudesRepo: Repository<Solicitud>,
+    @InjectRepository(Mensaje)
+    private readonly mensajesRepo: Repository<Mensaje>,
+    @InjectRepository(Solicitud)
+    private readonly solicitudesRepo: Repository<Solicitud>,
     private readonly usersService: UsersService,
     private readonly notificacionesService: NotificacionesService,
+    private readonly realtimeService: RealtimeService,
   ) {}
 
   private async notificar(
@@ -58,12 +62,21 @@ export class MensajesService {
   }
 
   private esParticipante(solicitud: Solicitud, username: string): boolean {
-    return username === solicitud.clienteUsername || username === solicitud.trabajadorAsignado;
+    return (
+      username === solicitud.clienteUsername ||
+      username === solicitud.trabajadorAsignado
+    );
   }
 
-  private guardAcceso(solicitud: Solicitud, username: string, role: UserRole): void {
+  private guardAcceso(
+    solicitud: Solicitud,
+    username: string,
+    role: UserRole,
+  ): void {
     if (!this.esParticipante(solicitud, username) && role !== 'admin') {
-      throw new ForbiddenException('No tienes acceso al chat de esta solicitud');
+      throw new ForbiddenException(
+        'No tienes acceso al chat de esta solicitud',
+      );
     }
   }
 
@@ -72,7 +85,9 @@ export class MensajesService {
     username: string,
     role: UserRole,
   ): Promise<Mensaje[]> {
-    const solicitud = await this.solicitudesRepo.findOne({ where: { id: solicitudId } });
+    const solicitud = await this.solicitudesRepo.findOne({
+      where: { id: solicitudId },
+    });
     if (!solicitud) throw new NotFoundException('Solicitud no encontrada');
     this.guardAcceso(solicitud, username, role);
 
@@ -87,7 +102,11 @@ export class MensajesService {
     // de las dos partes.
     if (this.esParticipante(solicitud, username)) {
       await this.mensajesRepo.update(
-        { solicitudId, autorUsername: Not(username), leidoPorDestinatario: false },
+        {
+          solicitudId,
+          autorUsername: Not(username),
+          leidoPorDestinatario: false,
+        },
         { leidoPorDestinatario: true },
       );
     }
@@ -103,14 +122,20 @@ export class MensajesService {
     username: string,
     role: UserRole,
   ): Promise<Mensaje> {
-    const solicitud = await this.solicitudesRepo.findOne({ where: { id: solicitudId } });
+    const solicitud = await this.solicitudesRepo.findOne({
+      where: { id: solicitudId },
+    });
     if (!solicitud) throw new NotFoundException('Solicitud no encontrada');
     this.guardAcceso(solicitud, username, role);
     if (solicitud.estado === 'cancelado') {
-      throw new ConflictException('Esta solicitud fue cancelada y su chat es de solo lectura');
+      throw new ConflictException(
+        'Esta solicitud fue cancelada y su chat es de solo lectura',
+      );
     }
     if (solicitud.estado === 'finalizado') {
-      throw new ConflictException('Esta solicitud ya finalizó y su chat es de solo lectura');
+      throw new ConflictException(
+        'Esta solicitud ya finalizó y su chat es de solo lectura',
+      );
     }
 
     const mensaje = this.mensajesRepo.create({
@@ -161,6 +186,26 @@ export class MensajesService {
       }
     }
 
+    // Señal con ids (el frontend relee por REST, que aplica la visibilidad) a
+    // las dos partes del chat, sin el autor.
+    for (const parte of [
+      solicitud.clienteUsername,
+      solicitud.trabajadorAsignado,
+    ]) {
+      if (parte && parte !== username) {
+        this.realtimeService.emitirA(parte, 'mensaje:nuevo', {
+          solicitudId,
+          mensajeId: guardado.id,
+        });
+      }
+    }
+    if (solicitud.estado === 'disputa') {
+      this.realtimeService.emitirAAdmins('mensaje:nuevo', {
+        solicitudId,
+        mensajeId: guardado.id,
+      });
+    }
+
     return guardado;
   }
 
@@ -178,9 +223,14 @@ export class MensajesService {
     if (mensajes.length === 0) return [];
 
     const contraparteUsernames = solicitudes
-      .map((s) => (username === s.clienteUsername ? s.trabajadorAsignado : s.clienteUsername))
+      .map((s) =>
+        username === s.clienteUsername
+          ? s.trabajadorAsignado
+          : s.clienteUsername,
+      )
       .filter((u): u is string => !!u);
-    const contrapartes = await this.usersService.findByUsernames(contraparteUsernames);
+    const contrapartes =
+      await this.usersService.findByUsernames(contraparteUsernames);
 
     const mensajesPorSolicitud = new Map<string, Mensaje[]>();
     for (const m of mensajes) {
@@ -195,8 +245,12 @@ export class MensajesService {
       if (!mensajesSolicitud || mensajesSolicitud.length === 0) continue;
 
       const contraparteUsername =
-        username === solicitud.clienteUsername ? solicitud.trabajadorAsignado : solicitud.clienteUsername;
-      const contraparte = contraparteUsername ? contrapartes.get(contraparteUsername) : undefined;
+        username === solicitud.clienteUsername
+          ? solicitud.trabajadorAsignado
+          : solicitud.clienteUsername;
+      const contraparte = contraparteUsername
+        ? contrapartes.get(contraparteUsername)
+        : undefined;
       const ultimo = mensajesSolicitud[mensajesSolicitud.length - 1];
       const noLeidos = mensajesSolicitud.filter(
         (m) => m.autorUsername !== username && !m.leidoPorDestinatario,
@@ -204,7 +258,8 @@ export class MensajesService {
 
       conversaciones.push({
         solicitudId: solicitud.id,
-        contraparteNombre: contraparte?.name ?? contraparteUsername ?? 'Desconocido',
+        contraparteNombre:
+          contraparte?.name ?? contraparteUsername ?? 'Desconocido',
         ultimoMensaje: ultimo.contenido,
         ultimaFecha: ultimo.createdAt,
         noLeidos,
@@ -212,7 +267,8 @@ export class MensajesService {
     }
 
     conversaciones.sort(
-      (a, b) => new Date(b.ultimaFecha).getTime() - new Date(a.ultimaFecha).getTime(),
+      (a, b) =>
+        new Date(b.ultimaFecha).getTime() - new Date(a.ultimaFecha).getTime(),
     );
     return conversaciones;
   }

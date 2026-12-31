@@ -31,7 +31,8 @@ import { useToast } from "@/hooks/use-toast";
 import { ApiError } from "@/lib/apiClient";
 import { armarDeviceFingerprint } from "@/lib/deviceFingerprint";
 import { usePagosStore } from "@/store/pagosStore";
-import { usePagoPolling } from "@/hooks/usePagoPolling";
+import { usePagoEnTiempoReal } from "@/hooks/usePagoEnTiempoReal";
+import { AvisoSinConexionRealtime } from "@/components/AvisoSinConexionRealtime";
 import type { Solicitud } from "@/types/solicitud";
 import type { Oferta } from "@/lib/ofertas";
 import { TIPOS_TRABAJO } from "@/types/solicitud";
@@ -102,7 +103,7 @@ export const PagoFlowDialog = ({
     }
   }, [open]);
 
-  const { tardando, sinConfirmar } = usePagoPolling({
+  const { tardando, sinConfirmar } = usePagoEnTiempoReal({
     activo: step === "procesando",
     pagoId,
     onAprobado: () => {
@@ -386,6 +387,7 @@ export const PagoFlowDialog = ({
               </p>
               )
             )}
+            <AvisoSinConexionRealtime />
           </div>
         )}
 

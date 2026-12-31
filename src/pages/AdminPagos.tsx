@@ -17,6 +17,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ConciliarPagoDialog } from "@/components/ConciliarPagoDialog";
 import { COBRO_LABELS, etiquetaOrigen, lineasContexto } from "@/lib/conciliacion";
+import { useEventoRealtime } from "@/hooks/useRealtime";
 import { useToast } from "@/hooks/use-toast";
 import { ApiError } from "@/lib/apiClient";
 import {
@@ -108,6 +109,16 @@ const AdminPagos = () => {
     cargarPorConciliar();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Refresco silencioso por las señales globales de admin (sin spinner).
+  useEventoRealtime("pago:estado", () => {
+    cargar();
+    cargarPorConciliar();
+  });
+  useEventoRealtime("solicitud:actualizada", () => {
+    cargar();
+    cargarPorConciliar();
+  });
 
   const confirmar = async () => {
     if (!pendiente || resolviendo) return;

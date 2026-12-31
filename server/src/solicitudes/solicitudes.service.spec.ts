@@ -18,6 +18,7 @@ import { UsersService } from '../users/users.service';
 import { PagosService } from '../pagos/pagos.service';
 import { SolicitarCorreccionDto } from './dto/solicitar-correccion.dto';
 import { AbrirDisputaDto } from './dto/abrir-disputa.dto';
+import { RealtimeService } from '../realtime/realtime.service';
 
 const user = (role: JwtPayload['role'], username: string): JwtPayload => ({
   sub: username,
@@ -31,6 +32,7 @@ describe('SolicitudesService', () => {
   let repo: { findOne: jest.Mock; save: jest.Mock; remove: jest.Mock };
   let notificacionesService: { crear: jest.Mock; notificarAdmins: jest.Mock };
   let dataSource: { transaction: jest.Mock };
+  let realtime: { emitirA: jest.Mock; emitirAAdmins: jest.Mock };
   let ofertasService: {
     findBySolicitudIds: jest.Mock;
     existeAceptada: jest.Mock;
@@ -47,6 +49,7 @@ describe('SolicitudesService', () => {
     marcarEstado: jest.Mock;
     moverAConciliacionPorCancelacion: jest.Mock;
     marcarParaConciliacion: jest.Mock;
+    emitirEstadosPagosDeSolicitud: jest.Mock;
   };
 
   beforeEach(async () => {
@@ -76,7 +79,10 @@ describe('SolicitudesService', () => {
       marcarEstado: jest.fn().mockResolvedValue(undefined),
       moverAConciliacionPorCancelacion: jest.fn().mockResolvedValue(0),
       marcarParaConciliacion: jest.fn().mockResolvedValue(true),
+      emitirEstadosPagosDeSolicitud: jest.fn().mockResolvedValue(undefined),
     };
+
+    realtime = { emitirA: jest.fn(), emitirAAdmins: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -87,6 +93,7 @@ describe('SolicitudesService', () => {
         { provide: UsersService, useValue: usersService },
         { provide: PagosService, useValue: pagosService },
         { provide: DataSource, useValue: dataSource },
+        { provide: RealtimeService, useValue: realtime },
       ],
     }).compile();
 
@@ -1723,6 +1730,63 @@ describe('SolicitudesService', () => {
       await service.abandonar(id, trabajador, dto);
 
       expect(pagosService.reembolsar).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('tiempo real (solicitud:actualizada)', () => {
+    it('publicar emite al cliente y a admins con ids + estado', async () => {
+      repo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+        trabajadorAsignado: null,
+        estado: 'borrador',
+      });
+
+      await service.publicar('solicitud-1', 'cliente1');
+
+      expect(realtime.emitirA).toHaveBeenCalledTimes(1);
+      expect(realtime.emitirA).toHaveBeenCalledWith('cliente1', 'solicitud:actualizada', {
+        solicitudId: 'solicitud-1',
+        estado: 'publicado',
+      });
+      expect(realtime.emitirAAdmins).toHaveBeenCalledWith('solicitud:actualizada', {
+        solicitudId: 'solicitud-1',
+        estado: 'publicado',
+      });
+    });
+
+    it('publicar no emite si no es el dueño', async () => {
+      repo.findOne.mockResolvedValue({ id: 's', clienteUsername: 'cliente1', estado: 'borrador' });
+
+      await expect(service.publicar('s', 'otro')).rejects.toThrow();
+      expect(realtime.emitirA).not.toHaveBeenCalled();
+      expect(realtime.emitirAAdmins).not.toHaveBeenCalled();
+    });
+
+    it('subirEvidencias emite a cliente y trabajador asignado, sin duplicar', async () => {
+      repo.findOne.mockResolvedValue({
+        id: 'solicitud-1',
+        clienteUsername: 'cliente1',
+        trabajadorAsignado: 'trabajador1',
+        estado: 'ejecucion',
+      });
+
+      await service.subirEvidencias('solicitud-1', { nota: 'listo' } as any, 'trabajador1');
+
+      expect(realtime.emitirA.mock.calls.map((c) => c[0]).sort()).toEqual([
+        'cliente1',
+        'trabajador1',
+      ]);
+      expect(realtime.emitirA).toHaveBeenCalledWith('cliente1', 'solicitud:actualizada', {
+        solicitudId: 'solicitud-1',
+        estado: 'revision',
+      });
+    });
+
+    it('un fallo del canal no rompe la transición (emitirA ya no lanza, pero se tolera el resto)', async () => {
+      repo.findOne.mockResolvedValue({ id: 's', clienteUsername: 'c', estado: 'borrador' });
+
+      await expect(service.publicar('s', 'c')).resolves.toMatchObject({ estado: 'publicado' });
     });
   });
 });

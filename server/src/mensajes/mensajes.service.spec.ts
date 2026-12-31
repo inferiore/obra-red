@@ -6,6 +6,7 @@ import { Mensaje } from './mensaje.entity';
 import { Solicitud } from '../solicitudes/solicitud.entity';
 import { UsersService } from '../users/users.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
+import { RealtimeService } from '../realtime/realtime.service';
 
 describe('MensajesService', () => {
   let service: MensajesService;
@@ -18,6 +19,7 @@ describe('MensajesService', () => {
   let solicitudesRepo: { findOne: jest.Mock; find: jest.Mock };
   let usersService: { findByUsernames: jest.Mock };
   let notificacionesService: { crear: jest.Mock };
+  let realtime: { emitirA: jest.Mock; emitirAAdmins: jest.Mock };
 
   const solicitudBase: Solicitud = {
     id: 'solicitud-1',
@@ -40,6 +42,8 @@ describe('MensajesService', () => {
     usersService = { findByUsernames: jest.fn().mockResolvedValue(new Map()) };
     notificacionesService = { crear: jest.fn().mockResolvedValue(undefined) };
 
+    realtime = { emitirA: jest.fn(), emitirAAdmins: jest.fn() };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MensajesService,
@@ -47,6 +51,7 @@ describe('MensajesService', () => {
         { provide: getRepositoryToken(Solicitud), useValue: solicitudesRepo },
         { provide: UsersService, useValue: usersService },
         { provide: NotificacionesService, useValue: notificacionesService },
+        { provide: RealtimeService, useValue: realtime },
       ],
     }).compile();
 
@@ -333,6 +338,58 @@ describe('MensajesService', () => {
 
       expect(resultado).toEqual([]);
       expect(mensajesRepo.find).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('tiempo real (mensaje:nuevo)', () => {
+    it('el cliente escribe: emite solo al trabajador asignado, con ids', async () => {
+      solicitudesRepo.findOne.mockResolvedValue(solicitudBase);
+
+      await service.crear('solicitud-1', 'hola', 'cliente1', 'cliente');
+
+      expect(realtime.emitirA).toHaveBeenCalledTimes(1);
+      expect(realtime.emitirA).toHaveBeenCalledWith('trabajador1', 'mensaje:nuevo', {
+        solicitudId: 'solicitud-1',
+        mensajeId: 'mensaje-1',
+      });
+    });
+
+    it('en disputa también emite a los admins (sin disputa, no)', async () => {
+      solicitudesRepo.findOne.mockResolvedValue({ ...solicitudBase, estado: 'disputa' });
+      await service.crear('solicitud-1', 'hola', 'cliente1', 'cliente');
+      expect(realtime.emitirAAdmins).toHaveBeenCalledWith('mensaje:nuevo', {
+        solicitudId: 'solicitud-1',
+        mensajeId: 'mensaje-1',
+      });
+
+      realtime.emitirAAdmins.mockClear();
+      solicitudesRepo.findOne.mockResolvedValue(solicitudBase);
+      await service.crear('solicitud-1', 'hola', 'cliente1', 'cliente');
+      expect(realtime.emitirAAdmins).not.toHaveBeenCalled();
+    });
+
+    it('un admin escribe: emite a cliente y trabajador, no al admin', async () => {
+      solicitudesRepo.findOne.mockResolvedValue(solicitudBase);
+
+      await service.crear('solicitud-1', 'hola', 'admin1', 'admin');
+
+      const destinos = realtime.emitirA.mock.calls.map((c) => c[0]).sort();
+      expect(destinos).toEqual(['cliente1', 'trabajador1']);
+    });
+
+    it('sin trabajador asignado solo emite al cliente cuando escribe el admin', async () => {
+      solicitudesRepo.findOne.mockResolvedValue({ ...solicitudBase, trabajadorAsignado: null });
+
+      await service.crear('solicitud-1', 'hola', 'admin1', 'admin');
+
+      expect(realtime.emitirA.mock.calls.map((c) => c[0])).toEqual(['cliente1']);
+    });
+
+    it('no emite si la solicitud es de solo lectura (no se crea el mensaje)', async () => {
+      solicitudesRepo.findOne.mockResolvedValue({ ...solicitudBase, estado: 'cancelado' });
+
+      await expect(service.crear('solicitud-1', 'hola', 'cliente1', 'cliente')).rejects.toThrow();
+      expect(realtime.emitirA).not.toHaveBeenCalled();
     });
   });
 });

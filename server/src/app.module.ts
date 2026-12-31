@@ -21,6 +21,7 @@ import { Mensaje } from './mensajes/mensaje.entity';
 import { MensajesModule } from './mensajes/mensajes.module';
 import { Pago } from './pagos/pago.entity';
 import { PagosModule } from './pagos/pagos.module';
+import { RealtimeModule } from './realtime/realtime.module';
 
 @Module({
   imports: [
@@ -62,6 +63,7 @@ import { PagosModule } from './pagos/pagos.module';
     MensajesModule,
     UploadsModule,
     PagosModule,
+    RealtimeModule,
   ],
   controllers: [AppController],
   providers: [AppService],

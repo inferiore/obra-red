@@ -1,3 +1,4 @@
+import { useEventoRealtime } from "@/hooks/useRealtime";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, Flag, Search } from "lucide-react";
@@ -42,6 +43,7 @@ const AdminSolicitudes = () => {
   const navigate = useNavigate();
   const solicitudes = useSolicitudesStore((s) => s.solicitudes);
   const fetchAll = useSolicitudesStore((s) => s.fetchAll);
+  const refrescarEnSilencio = useSolicitudesStore((s) => s.refrescarEnSilencio);
 
   const [estadoFiltro, setEstadoFiltro] = useState<SolicitudEstado | "todas">("todas");
   const [tipoFiltro, setTipoFiltro] = useState<string>("todas");
@@ -51,6 +53,10 @@ const AdminSolicitudes = () => {
   useEffect(() => {
     fetchAll();
   }, [fetchAll]);
+
+  useEventoRealtime("solicitud:actualizada", () => {
+    refrescarEnSilencio();
+  });
 
   const ordenadas = useMemo(() => ordenarParaAdmin(solicitudes), [solicitudes]);
 

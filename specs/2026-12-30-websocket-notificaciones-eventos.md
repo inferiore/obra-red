@@ -1,6 +1,6 @@
 # Spec: WebSocket para notificaciones y eventos en tiempo real
 
-**Status:** approved
+**Status:** implemented
 **Date:** 2026-12-30
 **Area:** both
 

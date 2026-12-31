@@ -17,6 +17,8 @@ interface NotificacionesState {
   items: Notificacion[];
   noLeidas: number;
   fetchAll: () => Promise<void>;
+  // Notificación entrante por WebSocket: al inicio, sin duplicar por id.
+  agregarEntrante: (notificacion: Notificacion) => void;
   marcarLeida: (id: string) => Promise<void>;
 }
 
@@ -35,6 +37,13 @@ export const useNotificacionesStore = create<NotificacionesState>()((set) => ({
     });
     set({ items, noLeidas: contarNoLeidas(items) });
   },
+
+  agregarEntrante: (notificacion) =>
+    set((state) => {
+      if (state.items.some((n) => n.id === notificacion.id)) return state;
+      const items = [notificacion, ...state.items];
+      return { items, noLeidas: contarNoLeidas(items) };
+    }),
 
   marcarLeida: async (id) => {
     await apiFetch(`/notificaciones/${id}/leer`, {

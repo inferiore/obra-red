@@ -35,6 +35,32 @@ describe("solicitudesStore", () => {
     useSolicitudesStore.setState({ solicitudes: [], loading: false });
   });
 
+  describe("refrescarEnSilencio", () => {
+    it("recarga la lista sin activar loading", async () => {
+      const nueva = crearSolicitud({ id: "sol-9", estado: "revision" });
+      mockedApiFetch.mockResolvedValue([nueva]);
+      const p = useSolicitudesStore.getState().refrescarEnSilencio();
+      expect(useSolicitudesStore.getState().loading).toBe(false);
+      await p;
+      expect(useSolicitudesStore.getState().solicitudes).toEqual([nueva]);
+      expect(mockedApiFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("coalesce llamadas simultáneas: una en curso + una de seguimiento", async () => {
+      mockedApiFetch.mockResolvedValue([]);
+      const store = useSolicitudesStore.getState();
+      await Promise.all([store.refrescarEnSilencio(), store.refrescarEnSilencio(), store.refrescarEnSilencio()]);
+      expect(mockedApiFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("ignora errores sin tocar la lista", async () => {
+      useSolicitudesStore.setState({ solicitudes: [crearSolicitud()] });
+      mockedApiFetch.mockRejectedValue(new Error("red"));
+      await useSolicitudesStore.getState().refrescarEnSilencio();
+      expect(useSolicitudesStore.getState().solicitudes).toHaveLength(1);
+    });
+  });
+
   describe("actualizar", () => {
     it("envía solo tipo/descripcion/presupuesto/ubicacion (sin id ni estado) y conserva las ofertas embebidas", async () => {
       const previa = crearSolicitud({ id: "sol-1", estado: "borrador", ofertas: [] });

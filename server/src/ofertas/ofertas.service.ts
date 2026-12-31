@@ -12,12 +12,16 @@ import { Solicitud } from '../solicitudes/solicitud.entity';
 import { User } from '../users/user.entity';
 import { UsersService } from '../users/users.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
+import { RealtimeService } from '../realtime/realtime.service';
 import { CreateOfertaDto } from './dto/create-oferta.dto';
 import {
   calcularTarifaServicio,
   leerPorcentajeTarifa,
 } from '../pagos/tarifa-servicio.util';
-import { filtrarOfertasPara, puedeVerSolicitud } from '../solicitudes/visibilidad-solicitudes';
+import {
+  filtrarOfertasPara,
+  puedeVerSolicitud,
+} from '../solicitudes/visibilidad-solicitudes';
 import { generarCodigoVerificacion } from '../solicitudes/verificacion-codigo.util';
 
 export interface OfertaEnriquecida {
@@ -80,11 +84,13 @@ export class OfertasService {
 
   constructor(
     @InjectRepository(Oferta) private readonly ofertasRepo: Repository<Oferta>,
-    @InjectRepository(Solicitud) private readonly solicitudesRepo: Repository<Solicitud>,
+    @InjectRepository(Solicitud)
+    private readonly solicitudesRepo: Repository<Solicitud>,
     private readonly usersService: UsersService,
     private readonly dataSource: DataSource,
     private readonly notificacionesService: NotificacionesService,
     private readonly configService: ConfigService,
+    private readonly realtimeService: RealtimeService,
   ) {}
 
   private async notificar(
@@ -119,21 +125,26 @@ export class OfertasService {
     lector: UsuarioLector,
   ): Promise<OfertaEnriquecida[]> {
     // findOne excluye solicitudes soft-deleted: para ellas no hay ofertas visibles.
-    const solicitud = await this.solicitudesRepo.findOne({ where: { id: solicitudId } });
+    const solicitud = await this.solicitudesRepo.findOne({
+      where: { id: solicitudId },
+    });
     if (!solicitud) throw new NotFoundException('Solicitud no encontrada');
     const todas = await this.ofertasRepo.find({
       where: { solicitudId },
       order: { createdAt: 'ASC' },
     });
     // "Tiene oferta" se evalúa sobre todas las filas, de cualquier estado.
-    const tieneOferta = todas.some((o) => o.trabajadorUsername === lector.username);
+    const tieneOferta = todas.some(
+      (o) => o.trabajadorUsername === lector.username,
+    );
     if (!puedeVerSolicitud(lector, solicitud, tieneOferta)) {
       throw new NotFoundException('Solicitud no encontrada');
     }
     const ofertas = filtrarOfertasPara(lector, solicitud, todas);
     const privilegiado =
       lector.role === 'admin' ||
-      (lector.role === 'cliente' && solicitud.clienteUsername === lector.username);
+      (lector.role === 'cliente' &&
+        solicitud.clienteUsername === lector.username);
     return this.enriquecerLista(ofertas, () => privilegiado);
   }
 
@@ -231,20 +242,33 @@ export class OfertasService {
     };
   }
 
-  async crear(dto: CreateOfertaDto, trabajadorUsername: string): Promise<Oferta> {
-    const solicitud = await this.solicitudesRepo.findOne({ where: { id: dto.solicitudId } });
+  async crear(
+    dto: CreateOfertaDto,
+    trabajadorUsername: string,
+  ): Promise<Oferta> {
+    const solicitud = await this.solicitudesRepo.findOne({
+      where: { id: dto.solicitudId },
+    });
     if (!solicitud) throw new NotFoundException('Solicitud no encontrada');
     if (solicitud.estado !== 'publicado') {
-      throw new ConflictException('Esta solicitud ya no está disponible para recibir ofertas');
+      throw new ConflictException(
+        'Esta solicitud ya no está disponible para recibir ofertas',
+      );
     }
     const pendientes = await this.ofertasRepo.find({
-      where: { solicitudId: dto.solicitudId, trabajadorUsername, estado: 'pendiente' },
+      where: {
+        solicitudId: dto.solicitudId,
+        trabajadorUsername,
+        estado: 'pendiente',
+      },
     });
     // Una oferta 'pendiente' que ya expiró no cuenta — queda invisible en todos
     // lados (findBySolicitud/findBySolicitudIds la filtran), así que no debe
     // bloquear al trabajador de enviar una nueva.
     if (pendientes.some((o) => !estaExpirada(o.createdAt))) {
-      throw new ConflictException('Ya tienes una oferta pendiente en esta solicitud');
+      throw new ConflictException(
+        'Ya tienes una oferta pendiente en esta solicitud',
+      );
     }
     const tarifaServicioPorcentaje = leerPorcentajeTarifa(
       this.configService,
@@ -256,6 +280,19 @@ export class OfertasService {
       tarifaServicioPorcentaje,
     });
     const guardada = await this.ofertasRepo.save(oferta);
+
+    // Una oferta nueva cambia las ofertas de la solicitud: el cliente dueño y
+    // los admins refrescan la vista (el estado de la solicitud no cambia).
+    const payloadOferta = {
+      solicitudId: solicitud.id,
+      estado: solicitud.estado,
+    };
+    this.realtimeService.emitirA(
+      solicitud.clienteUsername,
+      'solicitud:actualizada',
+      payloadOferta,
+    );
+    this.realtimeService.emitirAAdmins('solicitud:actualizada', payloadOferta);
 
     await this.notificar(
       solicitud.clienteUsername,
@@ -282,8 +319,15 @@ export class OfertasService {
 
   // Cualquier oferta, de cualquier estado (incluidas las expiradas): decide si
   // cancelar una solicitud publicada es borrado físico o soft delete.
-  async tieneOfertaDe(solicitudId: string, trabajadorUsername: string): Promise<boolean> {
-    return (await this.ofertasRepo.count({ where: { solicitudId, trabajadorUsername } })) > 0;
+  async tieneOfertaDe(
+    solicitudId: string,
+    trabajadorUsername: string,
+  ): Promise<boolean> {
+    return (
+      (await this.ofertasRepo.count({
+        where: { solicitudId, trabajadorUsername },
+      })) > 0
+    );
   }
 
   async contarPorSolicitud(solicitudId: string): Promise<number> {
@@ -338,11 +382,14 @@ export class OfertasService {
   }
 
   async aceptar(ofertaId: string): Promise<Solicitud> {
+    let trabajadoresRechazados: string[] = [];
     const solicitud = await this.dataSource.transaction(async (manager) => {
       const oferta = await manager.findOne(Oferta, { where: { id: ofertaId } });
       if (!oferta) throw new NotFoundException('Oferta no encontrada');
       if (estaExpirada(oferta.createdAt)) {
-        throw new ConflictException('Esta oferta ya expiró y no puede aceptarse');
+        throw new ConflictException(
+          'Esta oferta ya expiró y no puede aceptarse',
+        );
       }
 
       const solicitud = await manager.findOne(Solicitud, {
@@ -358,9 +405,23 @@ export class OfertasService {
       // Solo se rechazan las hermanas `pendiente`: tras un abandono la
       // solicitud conserva una oferta `abandonada` (y quizá `rechazada`s
       // anteriores) que no deben pisarse.
+      const hermanasPendientes = await manager.find(Oferta, {
+        where: {
+          solicitudId: oferta.solicitudId,
+          id: Not(ofertaId),
+          estado: 'pendiente',
+        },
+      });
+      trabajadoresRechazados = hermanasPendientes.map(
+        (o) => o.trabajadorUsername,
+      );
       await manager.update(
         Oferta,
-        { solicitudId: oferta.solicitudId, id: Not(ofertaId), estado: 'pendiente' },
+        {
+          solicitudId: oferta.solicitudId,
+          id: Not(ofertaId),
+          estado: 'pendiente',
+        },
         { estado: 'rechazada' },
       );
       await manager.update(Oferta, { id: ofertaId }, { estado: 'aceptada' });
@@ -372,6 +433,29 @@ export class OfertasService {
       }
       return manager.save(solicitud);
     });
+
+    // Después del commit: señal con ids + estado a cliente, trabajador
+    // asignado y admins (el frontend relee por REST).
+    const payloadActualizada = {
+      solicitudId: solicitud.id,
+      estado: solicitud.estado,
+    };
+    for (const u of new Set([
+      solicitud.clienteUsername,
+      solicitud.trabajadorAsignado,
+      ...trabajadoresRechazados,
+    ])) {
+      if (u)
+        this.realtimeService.emitirA(
+          u,
+          'solicitud:actualizada',
+          payloadActualizada,
+        );
+    }
+    this.realtimeService.emitirAAdmins(
+      'solicitud:actualizada',
+      payloadActualizada,
+    );
 
     await this.notificar(
       solicitud.trabajadorAsignado as string,

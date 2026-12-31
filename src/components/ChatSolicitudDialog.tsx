@@ -14,10 +14,11 @@ import { useMensajesStore, type Mensaje } from "@/store/mensajesStore";
 import { useSolicitudesStore } from "@/store/solicitudesStore";
 import { useAuthStore } from "@/store/authStore";
 import { useToast } from "@/hooks/use-toast";
+import { AvisoSinConexionRealtime } from "@/components/AvisoSinConexionRealtime";
+import { suscribirRealtime } from "@/store/realtimeStore";
 import type { SolicitudEstado } from "@/types/solicitud";
 
 const EMPTY_MENSAJES: Mensaje[] = [];
-const INTERVALO_POLLING_MS = 4000;
 
 interface Props {
   solicitudId: string | null;
@@ -54,10 +55,18 @@ export const ChatSolicitudDialog = ({ solicitudId, open, onOpenChange, estado }:
       });
     };
 
+    // Lectura al abrir, por `mensaje:nuevo` de esta solicitud y en cada
+    // (re)conexión del socket (sin polling).
     cargarMensajes();
-    const intervalo = setInterval(cargarMensajes, INTERVALO_POLLING_MS);
+    const desuscribirMensaje = suscribirRealtime("mensaje:nuevo", (p) => {
+      if (p.solicitudId === solicitudId) cargarMensajes();
+    });
+    const desuscribirConexion = suscribirRealtime("connect", cargarMensajes);
 
-    return () => clearInterval(intervalo);
+    return () => {
+      desuscribirMensaje();
+      desuscribirConexion();
+    };
   }, [open, solicitudId, fetchBySolicitud, toast]);
 
   useEffect(() => {
@@ -112,6 +121,7 @@ export const ChatSolicitudDialog = ({ solicitudId, open, onOpenChange, estado }:
 
         <ScrollArea className="min-h-0">
           <div className="px-5 sm:px-6 py-4 space-y-3">
+            <AvisoSinConexionRealtime />
             {mensajes.length === 0 ? (
               <p className="text-center text-sm text-muted-foreground py-8">
                 Aún no hay mensajes en esta conversación.

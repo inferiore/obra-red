@@ -6,9 +6,11 @@ import { UsersModule } from '../users/users.module';
 import { NotificacionesModule } from '../notificaciones/notificaciones.module';
 import { MensajesService } from './mensajes.service';
 import { MensajesController } from './mensajes.controller';
+import { RealtimeModule } from '../realtime/realtime.module';
 
 @Module({
   imports: [
+    RealtimeModule,
     TypeOrmModule.forFeature([Mensaje, Solicitud]),
     UsersModule,
     NotificacionesModule,
