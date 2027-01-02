@@ -1,3 +1,4 @@
+import { createHmac } from 'crypto';
 import {
   BadGatewayException,
   BadRequestException,
@@ -577,7 +578,7 @@ describe('PagosService', () => {
       );
     });
 
-    it('localiza el Pago por ordenId (metadata.reference) cuando no se encuentra por boldReferenceId, y guarda el payment_id real para trazabilidad', async () => {
+    it('localiza el Pago primero por ordenId (metadata.reference) y guarda el payment_id real para trazabilidad', async () => {
       const pago = {
         id: 'pago-1',
         ofertaId: 'oferta-1',
@@ -588,9 +589,7 @@ describe('PagosService', () => {
         boldReferenceId: undefined,
       };
       botonPagoAdapter.verificarFirmaWebhook.mockReturnValue(true);
-      pagosRepo.findOne
-        .mockResolvedValueOnce(null) // primer intento: buscar por boldReferenceId = payment_id
-        .mockResolvedValueOnce(pago); // segundo intento: buscar por ordenId
+      pagosRepo.findOne.mockResolvedValueOnce(pago); // por ordenId
       solicitudesRepo.findOne.mockResolvedValue({
         id: 'solicitud-1',
         clienteUsername: 'cliente1',
@@ -602,10 +601,10 @@ describe('PagosService', () => {
       });
 
       expect(pagosRepo.findOne).toHaveBeenNthCalledWith(1, {
-        where: { boldReferenceId: 'payment-id-real-de-bold' },
-      });
-      expect(pagosRepo.findOne).toHaveBeenNthCalledWith(2, {
         where: { ordenId: 'orden-abc' },
+      });
+      expect(pagosRepo.findOne).not.toHaveBeenCalledWith({
+        where: { boldReferenceId: 'payment-id-real-de-bold' },
       });
       expect(ofertasService.aceptar).toHaveBeenCalledWith('oferta-1');
       expect(pagosRepo.update).toHaveBeenCalledWith(
@@ -615,6 +614,59 @@ describe('PagosService', () => {
           estado: 'retenido',
         }),
       );
+    });
+
+    it('si la referencia no corresponde a ningún Pago, busca por payment_id (API Pagos en Línea)', async () => {
+      pagosRepo.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+      await service.procesarWebhook(rawBody, 'firma', {
+        type: 'SALE_APPROVED',
+        data: { payment_id: 'pid-1', metadata: { reference: 'ref-ajena' } },
+      });
+      expect(pagosRepo.findOne).toHaveBeenNthCalledWith(1, { where: { ordenId: 'ref-ajena' } });
+      expect(pagosRepo.findOne).toHaveBeenNthCalledWith(2, { where: { boldReferenceId: 'pid-1' } });
+    });
+
+    describe('BOLD_MODO_PRUEBAS (webhooks de prueba firmados con llave vacía)', () => {
+      const cuerpo = Buffer.from(
+        JSON.stringify({ type: 'SALE_APPROVED', data: { payment_id: 'XXXX' } }),
+      );
+      const firmaVacia = createHmac('sha256', '').update(cuerpo.toString('base64')).digest('hex');
+
+      beforeEach(() => {
+        paymentProvider.verificarFirmaWebhook.mockReturnValue(false);
+        botonPagoAdapter.verificarFirmaWebhook.mockReturnValue(false);
+      });
+
+      it('con BOLD_MODO_PRUEBAS=true acepta la firma con llave vacía', async () => {
+        configService.get.mockImplementation((k: string) =>
+          k === 'BOLD_MODO_PRUEBAS' ? 'true' : undefined,
+        );
+        pagosRepo.findOne.mockResolvedValue(null);
+        await expect(
+          service.procesarWebhook(cuerpo, firmaVacia, { type: 'SALE_APPROVED', data: { payment_id: 'XXXX' } }),
+        ).resolves.toEqual({ resultado: 'pago_desconocido', pagoId: null });
+      });
+
+      it.each([undefined, 'false', 'TRUE', '1'])(
+        'con BOLD_MODO_PRUEBAS=%p la rechaza con 401',
+        async (valor) => {
+          configService.get.mockImplementation((k: string) =>
+            k === 'BOLD_MODO_PRUEBAS' ? valor : undefined,
+          );
+          await expect(
+            service.procesarWebhook(cuerpo, firmaVacia, { type: 'SALE_APPROVED' }),
+          ).rejects.toBeInstanceOf(UnauthorizedException);
+        },
+      );
+
+      it('en modo pruebas una firma cualquiera sigue siendo rechazada', async () => {
+        configService.get.mockImplementation((k: string) =>
+          k === 'BOLD_MODO_PRUEBAS' ? 'true' : undefined,
+        );
+        await expect(
+          service.procesarWebhook(cuerpo, 'firma-inventada', { type: 'SALE_APPROVED' }),
+        ).rejects.toBeInstanceOf(UnauthorizedException);
+      });
     });
 
     it('ignora silenciosamente un evento sin payment_id ni metadata.reference', async () => {

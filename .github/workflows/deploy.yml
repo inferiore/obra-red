@@ -111,6 +111,7 @@ jobs:
           BOLD_BOTON_SECRET_KEY: ${{ secrets.BOLD_BOTON_SECRET_KEY }}
           FEATURE_BOTON_PAGOS: ${{ vars.FEATURE_BOTON_PAGOS }}
           MONITOREO_PAGOS_ACTIVO: ${{ vars.MONITOREO_PAGOS_ACTIVO }}
+          BOLD_MODO_PRUEBAS: ${{ vars.BOLD_MODO_PRUEBAS }}
           TARIFA_SERVICIO_PORCENTAJE: ${{ vars.TARIFA_SERVICIO_PORCENTAJE }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           EMAIL_ACTIVO: ${{ vars.EMAIL_ACTIVO }}
@@ -138,6 +139,7 @@ jobs:
           NEW_BOTON_SECRET="$BOLD_BOTON_SECRET_KEY"
           NEW_FEATURE_BOTON="$FEATURE_BOTON_PAGOS"
           NEW_MONITOREO="$MONITOREO_PAGOS_ACTIVO"
+          NEW_MODO_PRUEBAS="$BOLD_MODO_PRUEBAS"
           NEW_TARIFA="$TARIFA_SERVICIO_PORCENTAJE"
           NEW_RESEND_KEY="$RESEND_API_KEY"
           NEW_EMAIL_ACTIVO="$EMAIL_ACTIVO"
@@ -173,6 +175,12 @@ jobs:
             grep -v '^MONITOREO_PAGOS_ACTIVO=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
             mv "\$ENV_FILE.tmp" "\$ENV_FILE"
             echo "MONITOREO_PAGOS_ACTIVO=\$NEW_MONITOREO" >> "\$ENV_FILE"
+          fi
+          # Para apagarlo hay que poner la variable en "false" (vacía no pisa nada).
+          if [ -n "\$NEW_MODO_PRUEBAS" ]; then
+            grep -v '^BOLD_MODO_PRUEBAS=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true
+            mv "\$ENV_FILE.tmp" "\$ENV_FILE"
+            echo "BOLD_MODO_PRUEBAS=\$NEW_MODO_PRUEBAS" >> "\$ENV_FILE"
           fi
           if [ -n "\$NEW_TARIFA" ]; then
             grep -v '^TARIFA_SERVICIO_PORCENTAJE=' "\$ENV_FILE" > "\$ENV_FILE.tmp" || true

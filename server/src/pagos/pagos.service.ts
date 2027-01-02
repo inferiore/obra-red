@@ -32,6 +32,7 @@ import { EjecutarPagoDto } from './dto/ejecutar-pago.dto';
 import { ConciliarPagoDto } from './dto/conciliar-pago.dto';
 import { calcularTarifaServicio } from './tarifa-servicio.util';
 import { esCandidatoSinConfirmar } from './candidato-sin-confirmar.util';
+import { verificarFirmaHmac } from './verificar-firma-hmac.util';
 import { RealtimeService } from '../realtime/realtime.service';
 import type { ResultadoBoldEvento } from './bold-evento.entity';
 
@@ -584,8 +585,23 @@ export class PagosService {
       !!signatureHeader &&
       (this.paymentProvider.verificarFirmaWebhook(rawBody, signatureHeader) ||
         this.botonPagoAdapter.verificarFirmaWebhook(rawBody, signatureHeader));
-    if (!firmaValida) {
+    // Modo pruebas de Bold: los webhooks de prueba ("Probar el webhook") se
+    // firman con una llave VACÍA. Solo se aceptan con BOLD_MODO_PRUEBAS=true
+    // exacto — con eso encendido cualquiera puede firmar un webhook, así que
+    // jamás debe estar activo cuando se cobre dinero real.
+    const firmaModoPruebas =
+      !firmaValida &&
+      this.configService.get<string>('BOLD_MODO_PRUEBAS') === 'true' &&
+      !!rawBody &&
+      !!signatureHeader &&
+      verificarFirmaHmac(rawBody, signatureHeader, '');
+    if (!firmaValida && !firmaModoPruebas) {
       throw new UnauthorizedException('Firma de webhook inválida');
+    }
+    if (firmaModoPruebas) {
+      this.logger.warn(
+        'Webhook de Bold aceptado con firma de MODO PRUEBAS (llave vacía): BOLD_MODO_PRUEBAS=true',
+      );
     }
 
     const tipo: string | undefined = payload?.type;
@@ -597,19 +613,18 @@ export class PagosService {
       return { resultado: 'sin_identificador', pagoId: null };
     }
 
-    let pago = paymentId
-      ? await this.pagosRepo.findOne({ where: { boldReferenceId: paymentId } })
-      : null;
-
-    // Botón de pagos: el payment_id real de Bold no se conoce de antemano,
-    // así que se localiza por el ordenId que nosotros fijamos al crear el
-    // Pago (llega como metadata.reference). Si se encuentra por esta vía,
-    // se guarda boldReferenceId para trazabilidad antes de seguir.
-    if (!pago && ordenId) {
-      pago = await this.pagosRepo.findOne({ where: { ordenId } });
-      if (pago && paymentId) {
-        pago.boldReferenceId = paymentId;
-      }
+    // Botón de pagos: primero por el ordenId que nosotros fijamos al crear el
+    // Pago (llega como metadata.reference) — es único por pago. Va antes que
+    // payment_id porque los webhooks de prueba de Bold traen siempre
+    // payment_id "XXXX": buscar primero por él mezclaría pagos distintos.
+    let pago = ordenId ? await this.pagosRepo.findOne({ where: { ordenId } }) : null;
+    if (pago && paymentId && !pago.boldReferenceId) {
+      // Se guarda el payment_id real de Bold para trazabilidad.
+      pago.boldReferenceId = paymentId;
+    }
+    // API Pagos en Línea: se localiza por el payment_id de Bold.
+    if (!pago && paymentId) {
+      pago = await this.pagosRepo.findOne({ where: { boldReferenceId: paymentId } });
     }
 
     if (!pago) {
