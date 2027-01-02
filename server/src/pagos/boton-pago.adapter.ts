@@ -23,6 +23,9 @@ export interface TransaccionBotonBold {
   estado: string;
   monto: number | null;
   metodoPago: string | null;
+  // OJO: transaction_date de payment-voucher resultó ser la hora de la
+  // consulta, no la del pago (verificado en producción el 2026-12-31). No
+  // mostrarla como fecha de la transacción.
   fecha: string | null;
   transaccionId: string | null;
   referencia: string;

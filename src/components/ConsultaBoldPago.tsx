@@ -98,7 +98,8 @@ export const ConsultaBoldPago = ({ pagoId, onDatos }: Props) => {
             </div>
           )}
           {datos.metodoPago && <div>Método: {datos.metodoPago}</div>}
-          {datos.fecha && <div>Fecha: {datos.fecha}</div>}
+          {/* Sin fecha: transaction_date de payment-voucher trae la hora de la
+              consulta, no la del pago (comprobado contra producción). */}
           {datos.transaccionId && <div className="break-all">Transacción: {datos.transaccionId}</div>}
           <div className="pt-1 font-medium">
             {datos.sugerencia === "aprobado"
